@@ -1,0 +1,52 @@
+export class AppError extends Error {
+  constructor(message, { status = 500, code = 'INTERNAL_ERROR', details = [], cause } = {}) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = new.target.name;
+    this.status = status;
+    this.code = code;
+    this.details = details;
+    Error.captureStackTrace?.(this, new.target);
+  }
+}
+
+export class ValidationError extends AppError {
+  constructor(message = 'Validation failed.', details = []) {
+    super(message, { status: 422, code: 'VALIDATION_ERROR', details });
+  }
+}
+
+export class ConflictError extends AppError {
+  constructor(message = 'The request conflicts with existing data.') {
+    super(message, { status: 409, code: 'CONFLICT' });
+  }
+}
+
+export class TenantIsolationError extends AppError {
+  constructor(message = 'The supplied data conflicts with the verified tenant context.') {
+    super(message, { status: 403, code: 'TENANT_ISOLATION_VIOLATION' });
+  }
+}
+
+export class MissingTenantContextError extends AppError {
+  constructor(message = 'A verified tenant context is required for this operation.') {
+    super(message, { status: 500, code: 'TENANT_CONTEXT_REQUIRED' });
+  }
+}
+
+export class DatabaseConfigurationError extends AppError {
+  constructor(message = 'MongoDB configuration is missing or invalid.') {
+    super(message, { status: 500, code: 'DATABASE_CONFIGURATION_ERROR' });
+  }
+}
+
+export class DatabaseConnectionError extends AppError {
+  constructor(message = 'Could not connect to MongoDB.', options = {}) {
+    super(message, { ...options, status: 503, code: 'DATABASE_CONNECTION_ERROR' });
+  }
+}
+
+export class DatabaseNotConnectedError extends AppError {
+  constructor(message = 'The database connection is not ready.') {
+    super(message, { status: 503, code: 'DATABASE_NOT_CONNECTED' });
+  }
+}

@@ -1,25 +1,52 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
+import { connectDatabase, disconnectDatabase } from './db/connection.js';
 
 const app = createApp();
+let server = null;
 
-const server = app.listen(env.PORT, () => {
-  logger.info({ port: env.PORT, environment: env.NODE_ENV }, 'API server is listening');
-});
+async function start() {
+  await connectDatabase();
 
-function shutdown(signal) {
-  logger.info({ signal }, 'Stopping API server');
-
-  server.close((error) => {
-    if (error) {
-      logger.error({ error }, 'API server did not stop cleanly');
-      process.exit(1);
-    }
-
-    process.exit(0);
+  server = app.listen(env.PORT, () => {
+    logger.info(
+      { port: env.PORT, environment: env.NODE_ENV, database: env.MONGODB_DB_NAME },
+      'API server is listening',
+    );
   });
 }
 
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+async function shutdown(signal) {
+  logger.info({ signal }, 'Stopping API server');
+
+  if (server) {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+
+  await disconnectDatabase();
+  process.exit(0);
+}
+
+function handleShutdown(signal) {
+  shutdown(signal).catch((error) => {
+    logger.error(
+      { errorName: error.name, errorMessage: error.message },
+      'API server did not stop cleanly',
+    );
+    process.exit(1);
+  });
+}
+
+process.once('SIGINT', () => handleShutdown('SIGINT'));
+process.once('SIGTERM', () => handleShutdown('SIGTERM'));
+
+start().catch((error) => {
+  logger.error(
+    { errorName: error.name, errorMessage: error.message },
+    'API server failed to start',
+  );
+  process.exit(1);
+});

@@ -13,6 +13,7 @@
     "dev:frontend": "npm run dev --workspace frontend",
     "build": "npm run build --workspace frontend",
     "start": "npm run start --workspace backend",
+    "test": "npm run test --workspace backend",
     "check": "npm run check --workspace backend && npm run build --workspace frontend"
   },
   "devDependencies": {
