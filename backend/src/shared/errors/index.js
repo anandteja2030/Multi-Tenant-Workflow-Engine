@@ -15,6 +15,18 @@ export class ValidationError extends AppError {
   }
 }
 
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Authentication is required for this route.') {
+    super(message, { status: 401, code: 'UNAUTHENTICATED' });
+  }
+}
+
+export class NotFoundError extends AppError {
+  constructor(message = 'The requested resource was not found.') {
+    super(message, { status: 404, code: 'NOT_FOUND' });
+  }
+}
+
 export class ConflictError extends AppError {
   constructor(message = 'The request conflicts with existing data.') {
     super(message, { status: 409, code: 'CONFLICT' });

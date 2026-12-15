@@ -4,11 +4,12 @@ Project 1 of the enterprise web development assignment. The target product is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 Task 1 complete.** The repository now has the
-tenant-isolated MongoDB foundation. It has one shared database, tenant and
-workflow models, scoped repositories, and automated isolation tests. API-key
-authentication, rate limiting, the canvas, workflow publishing, and the
-execution engine are not implemented yet.
+**Current status: Week 1 Task 2 complete.** The repository has the
+tenant-isolated MongoDB foundation and the visual DAG workflow canvas. The
+canvas uses the free MIT React Flow core with four custom node types, draft
+validation, draft saving through the verified tenant context, and tests.
+API-key authentication, rate limiting, workflow publishing, and the execution
+engine are not implemented yet. Task 3 is not started.
 
 ## Final architecture
 
@@ -24,7 +25,7 @@ short version:
   Raw keys are shown once and never stored in MongoDB.
 - **Rate limits (Task 2):** `express-rate-limit` with an in-memory store for one
   API instance. No Redis and no paid services.
-- **Canvas (later Week 1 task):** free MIT React Flow core with visible
+- **Canvas (Week 1 Task 2):** free MIT React Flow core with visible
   attribution, trigger/task/condition/end nodes, `true`/`false` branches, and
   cycle rejection.
 - **Hosting:** one Render Free web service serving the API and the React
@@ -64,15 +65,22 @@ Tenant index:
 │   │   │   ├── repository-utils.js      # field, ID, and error helpers
 │   │   │   ├── tenant-context.js        # verified tenant context boundary
 │   │   │   └── tenant-scoped-repository.js
-│   │   ├── middleware/                  # reserved for Task 2
+│   │   ├── middleware/
+│   │   │   └── tenant-context.middleware.js
 │   │   ├── modules/
-│   │   │   ├── identity/                # reserved for Task 2 (API keys)
+│   │   │   ├── identity/                # reserved for Task 3 (API keys)
 │   │   │   ├── tenants/
 │   │   │   │   ├── tenant.model.js
 │   │   │   │   └── tenant.repository.js
 │   │   │   ├── workflows/
+│   │   │   │   ├── graph.constants.js
+│   │   │   │   ├── graph-validation.js
+│   │   │   │   ├── workflow.controller.js
 │   │   │   │   ├── workflow.model.js
-│   │   │   │   └── workflow.repository.js
+│   │   │   │   ├── workflow.repository.js
+│   │   │   │   ├── workflow.routes.js
+│   │   │   │   ├── workflow.schema.js
+│   │   │   │   └── workflow.service.js
 │   │   │   └── executions/              # reserved; engine not started
 │   │   ├── routes/
 │   │   │   └── health.routes.js         # GET /api/v1/health
@@ -83,18 +91,26 @@ Tenant index:
 │   │   └── server.js                    # connects database, starts API, shuts down
 │   ├── tests/
 │   │   ├── integration/tenant-isolation.test.js
-│   │   └── unit/database-foundation.test.js
+│   │   ├── integration/workflow-draft.test.js
+│   │   ├── unit/database-foundation.test.js
+│   │   └── unit/workflow-graph-validation.test.js
 │   ├── .env.example
 │   └── package.json
-├── frontend/                            # placeholder React client
+├── frontend/
+│   ├── src/
+│   │   ├── features/workflows/
+│   │   │   ├── canvas/                  # editor, palette, config, store, toolbar
+│   │   │   ├── edges/                   # custom edge with true/false labels
+│   │   │   ├── nodes/                   # trigger, task, condition, end nodes
+│   │   │   └── validation/              # pure graph checks
+│   │   ├── pages/WorkflowEditorPage.jsx
+│   │   ├── services/                    # Axios API client and workflow API
+│   │   └── styles/workflow-editor.css
+│   └── package.json
 ├── docs/architecture.md                 # approved final architecture
 ├── package.json                         # npm workspaces and root scripts
 └── README.md
 ```
-
-Frontend feature folders and middleware remain reserved placeholders. The
-earlier `db/control` and `db/tenant` placeholders were removed because the
-approved design uses one shared database.
 
 ## Week 1 Task 1 database foundation
 
@@ -194,7 +210,71 @@ repository helpers.
 | `DatabaseConnectionError` | 503 | `DATABASE_CONNECTION_ERROR` |
 | `DatabaseNotConnectedError` | 503 | `DATABASE_NOT_CONNECTED` |
 
-No tenant or workflow HTTP routes are exposed yet.
+## Week 1 Task 2 visual DAG workflow canvas
+
+Open the editor at `/workflows/editor` (the home page has an
+"Open workflow editor" link). An existing draft opens at
+`/workflows/:workflowId/edit`. The editor has a left node palette, a central
+React Flow canvas, a right configuration panel, a validation panel, and
+`Validate Workflow` and `Save Draft` buttons.
+
+### Canvas features
+
+- Four custom node types: Trigger, Task, Condition, and End, built on a shared
+  node shell.
+- Drag and drop from the palette onto the canvas, or click a palette card to
+  add a node.
+- Connects through node handles. Condition nodes have two output handles:
+  `true` (green) and `false` (red). Branch edges and labels use the same
+  colors.
+- Invalid connections are rejected before they reach the graph: self-loops,
+  cycles, duplicated condition branches, wrong handles, incoming edges to a
+  trigger, outgoing edges from an end node, and the edge limit.
+- The React Flow attribution stays visible. No Pro features or paid packages
+  are used.
+- Responsive layout: three columns on desktop and stacked panels on small
+  screens.
+
+### Validation and limits
+
+The browser and the server run the same draft-save checks:
+
+- Request shape, known node types, typed node data, and required fields:
+  Trigger label and event, Task label and action, Condition label and
+  expression, End label.
+- Unique node IDs and edge IDs, existing edge endpoints, no self-loop, no
+  directed cycle of any length (depth-first search with unvisited, visiting,
+  and visited states), known branch handles, and no duplicate `true` or
+  `false` branch.
+- Limits: 100 nodes and 250 edges by default. The server limits are
+  configurable with `WORKFLOW_MAX_NODES` and `WORKFLOW_MAX_EDGES`.
+- Request bodies are capped at 256 KB. Node labels are capped at 120
+  characters and configuration strings at 1,000 characters.
+
+Cycle paths and other issues are shown in the validation panel, and cycle
+nodes and edges are highlighted on the canvas.
+
+### Draft saving
+
+The server normalizes the draft to known fields and enforces the graph checks
+before any write. A draft save uses the current `draftRevision` in its update
+filter and increments it; a stale revision returns HTTP 409 instead of
+overwriting newer work.
+
+| Route | Effect |
+| --- | --- |
+| `GET /api/v1/workflows` | List workflows for the verified tenant |
+| `POST /api/v1/workflows` | Create a workflow with an optional initial draft |
+| `GET /api/v1/workflows/:workflowId` | Read one workflow draft for the verified tenant |
+| `PUT /api/v1/workflows/:workflowId/draft` | Save a validated draft with `draftRevision` |
+
+All workflow routes read the tenant only from the verified tenant context.
+`X-Tenant-Id`, body `tenantId`, and query `tenantId` never select a tenant.
+The Task 3 API-key authentication layer is not implemented yet, so the default
+app rejects these routes with HTTP 401 `UNAUTHENTICATED`. `createApp({ resolveTenantContext })`
+is the integration point that Task 3 will connect to API-key verification; the
+returned context must come from `createVerifiedTenantContext()`. Integration
+tests use this point to prove tenant-isolated draft saving.
 
 ## Dependencies
 
@@ -209,7 +289,7 @@ No tenant or workflow HTTP routes are exposed yet.
 | `pino` | JSON logs | Active |
 | `cors` | Restrict browser origin | Active in base app |
 | `helmet` | Safer HTTP headers | Active in base app |
-| `express-rate-limit` | Request limits | Installed; Task 2 |
+| `express-rate-limit` | Request limits | Installed; Task 3 |
 
 ### Backend test dependency
 
@@ -220,9 +300,8 @@ No tenant or workflow HTTP routes are exposed yet.
 ### Frontend
 
 `react`, `react-dom`, `react-router-dom`, `vite`, and
-`@vitejs/plugin-react` run the placeholder app. `@xyflow/react`, `axios`,
-`zustand`, and `zod` are installed for later Week 1 tasks. No paid package is
-used.
+`@vitejs/plugin-react` run the app. `@xyflow/react`, `axios`, and `zustand`
+power the workflow editor. No paid package is used.
 
 ## Setup
 
@@ -304,8 +383,10 @@ not use an Atlas account or any paid service. Tests use the database name
 | `backend/.env` | `CLIENT_ORIGIN` | Allowed browser origin for CORS |
 | `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by `connectDatabase()` |
 | `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
-| `backend/.env` | `API_KEY_PEPPER` | Reserved for Task 2; not read yet |
-| `frontend/.env.local` | `VITE_API_BASE_URL` | Planned API base URL; not read by the placeholder page |
+| `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
+| `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
+| `backend/.env` | `API_KEY_PEPPER` | Reserved for Task 3; not read yet |
+| `frontend/.env.local` | `VITE_API_BASE_URL` | API base URL used by the editor API client |
 
 Only `VITE_` variables reach the browser. Never put secrets in frontend
 environment files.
@@ -316,13 +397,19 @@ Implemented in Task 1: one database connection, Tenant and Workflow models,
 tenantId compound indexes, verified tenant context, reusable tenant-scoped CRUD
 helpers, error mapping, and automated tests for isolation and missing context.
 
+Implemented in Task 2: React Flow canvas with four custom node types, drag and
+drop node creation, true/false conditional branches, invalid-connection
+rejection, cycle detection, node and edge limits, node configuration checks,
+draft creation and revision-aware saving through the verified tenant context,
+and automated tests.
+
 Not implemented yet:
 
-- Task 2: API-key generation and verification, tenant middleware, request rate
-  limits, public tenant or workflow routes.
-- Later Week 1 tasks: graph validation, draft revision saves, publishing,
-  immutable `workflowversions`, React Flow canvas integration.
+- Task 3: API-key generation and verification, tenant authentication middleware,
+  request rate limits, and public authenticated workflow routes.
+- Later Week 1 tasks: publishing, immutable `workflowversions`, and deployment
+  preparation.
 - Week 2 and later: saga execution, workers, retries, queues.
 - Redis, paid services, or a database per tenant.
 
-Stop after Task 1. Task 2 waits for review and approval.
+Stop after Task 2. Task 3 is not started.

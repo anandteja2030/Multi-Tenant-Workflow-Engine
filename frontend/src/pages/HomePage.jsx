@@ -1,17 +1,19 @@
+import { Link } from 'react-router-dom';
+
 const weekOneItems = [
   {
     number: '01',
     title: 'Tenant isolation',
     description:
       'A control database keeps tenant records. Each tenant gets a separate database for workflows and runs.',
-    state: 'Planned for Week 1',
+    state: 'Task 1 complete',
   },
   {
     number: '02',
     title: 'Visual workflow canvas',
     description:
       'A React Flow canvas for building workflows, with input checks, conditional branches, and loop rejection.',
-    state: 'Planned for Week 1',
+    state: 'Task 2 complete',
   },
   {
     number: '03',
@@ -61,7 +63,9 @@ export default function HomePage() {
           </p>
           <div className="hero-meta" aria-label="Project status">
             <span>Project 1 · Enterprise assignment</span>
-            <span>Approval gate before Week 1</span>
+            <Link className="hero-link" to="/workflows/editor">
+              Open workflow editor
+            </Link>
           </div>
         </section>
 

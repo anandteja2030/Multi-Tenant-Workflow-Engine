@@ -25,6 +25,10 @@ const envSchema = z.object({
       'MONGODB_DB_NAME may contain only letters, numbers, underscores, and hyphens.',
     )
     .default('workflow_engine'),
+
+  // Workflow graph limits. Defaults match the approved architecture.
+  WORKFLOW_MAX_NODES: z.coerce.number().int().min(1).max(500).default(100),
+  WORKFLOW_MAX_EDGES: z.coerce.number().int().min(1).max(1000).default(250),
 });
 
 const result = envSchema.safeParse(process.env);

@@ -167,6 +167,23 @@ main {
   gap: 10px;
 }
 
+.hero-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 13px;
+  border: 1px solid var(--forest);
+  border-radius: 999px;
+  background: var(--forest);
+  color: #f7f5ed;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.hero-link:hover {
+  background: var(--forest-deep);
+}
+
 .hero-meta span {
   padding: 9px 13px;
   border: 1px solid var(--line);
