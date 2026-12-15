@@ -21,6 +21,12 @@ export class UnauthorizedError extends AppError {
   }
 }
 
+export class ForbiddenError extends AppError {
+  constructor(message = 'You do not have access to this resource.') {
+    super(message, { status: 403, code: 'FORBIDDEN' });
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'The requested resource was not found.') {
     super(message, { status: 404, code: 'NOT_FOUND' });
@@ -42,6 +48,12 @@ export class TenantIsolationError extends AppError {
 export class MissingTenantContextError extends AppError {
   constructor(message = 'A verified tenant context is required for this operation.') {
     super(message, { status: 500, code: 'TENANT_CONTEXT_REQUIRED' });
+  }
+}
+
+export class AuthenticationConfigurationError extends AppError {
+  constructor(message = 'API key authentication is not configured.') {
+    super(message, { status: 500, code: 'AUTH_CONFIGURATION_ERROR' });
   }
 }
 

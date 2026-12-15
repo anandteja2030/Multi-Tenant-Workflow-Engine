@@ -29,6 +29,29 @@ const envSchema = z.object({
   // Workflow graph limits. Defaults match the approved architecture.
   WORKFLOW_MAX_NODES: z.coerce.number().int().min(1).max(500).default(100),
   WORKFLOW_MAX_EDGES: z.coerce.number().int().min(1).max(1000).default(250),
+
+  // API key authentication. API_KEY_PEPPER is required by the API server and
+  // by the provisioning script, but optional here so health and unit tests can
+  // load without secrets. API-key operations fail safely when it is missing.
+  API_KEY_PEPPER: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().min(32, 'API_KEY_PEPPER must be at least 32 characters.').optional(),
+  ),
+  API_KEY_PEPPER_VERSION: z.coerce.number().int().min(1).max(1000).default(1),
+
+  // In-memory rate limits for the single API instance.
+  RATE_LIMIT_IP_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+  RATE_LIMIT_IP_MAX: z.coerce.number().int().min(1).max(100_000).default(100),
+  RATE_LIMIT_TENANT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(3_600_000)
+    .default(60_000),
+  RATE_LIMIT_TENANT_MAX: z.coerce.number().int().min(1).max(100_000).default(60),
+
+  // Trust only the Render proxy hop in production. Keep 0 locally and in tests.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
 });
 
 const result = envSchema.safeParse(process.env);

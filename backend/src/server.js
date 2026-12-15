@@ -3,6 +3,13 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './db/connection.js';
 
+if (!env.API_KEY_PEPPER) {
+  logger.error(
+    'API_KEY_PEPPER is required to start the API server. Set it to at least 32 characters.',
+  );
+  process.exit(1);
+}
+
 const app = createApp();
 let server = null;
 

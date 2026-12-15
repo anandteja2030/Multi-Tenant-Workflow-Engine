@@ -4,6 +4,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../../src/db/connection.js';
 import { createVerifiedTenantContext } from '../../src/db/tenant-context.js';
+import { createApiKeyRepository } from '../../src/modules/identity/api-key.repository.js';
+import { createApiKeyService } from '../../src/modules/identity/api-key.service.js';
 import { createTenantRepository } from '../../src/modules/tenants/tenant.repository.js';
 import { createWorkflowRepository } from '../../src/modules/workflows/workflow.repository.js';
 import { createWorkflowService } from '../../src/modules/workflows/workflow.service.js';
@@ -279,14 +281,24 @@ describe('tenant-isolated workflow draft saving', () => {
 });
 
 describe('workflow draft HTTP routes', () => {
+  const TEST_PEPPER = 'workflow-draft-http-test-pepper-value-0123456789abcdef';
+  const HIGH_RATE_LIMITS = Object.freeze({
+    ip: { windowMs: 60_000, limit: 1000 },
+    tenant: { windowMs: 60_000, limit: 1000 },
+  });
+
   let mongoServer;
   let models;
   let tenants;
   let workflows;
+  let apiKeyRepository;
+  let apiKeyService;
   let tenantA;
   let tenantB;
   let contextA;
   let contextB;
+  let keyA;
+  let keyB;
 
   before(async () => {
     mongoServer = await MongoMemoryServer.create({ instance: { dbName: DB_NAME } });
@@ -297,6 +309,7 @@ describe('workflow draft HTTP routes', () => {
     models = connection.models;
     tenants = createTenantRepository(models);
     workflows = createWorkflowRepository(models);
+    apiKeyRepository = createApiKeyRepository(models);
   });
 
   after(async () => {
@@ -307,13 +320,35 @@ describe('workflow draft HTTP routes', () => {
   });
 
   beforeEach(async () => {
+    await models.ApiKey.deleteMany({});
     await models.Workflow.deleteMany({});
     await models.Tenant.deleteMany({});
+
     tenantA = await tenants.create({ name: 'Tenant A', slug: 'tenant-a' });
     tenantB = await tenants.create({ name: 'Tenant B', slug: 'tenant-b' });
     contextA = createVerifiedTenantContext(tenantA._id);
     contextB = createVerifiedTenantContext(tenantB._id);
+
+    apiKeyService = createApiKeyService({
+      repository: apiKeyRepository,
+      tenantRepository: tenants,
+      pepper: TEST_PEPPER,
+      pepperVersion: 1,
+    });
+    keyA = (await apiKeyService.createKey(contextA, {})).rawKey;
+    keyB = (await apiKeyService.createKey(contextB, {})).rawKey;
   });
+
+  function makeApp() {
+    return createApp({
+      apiKeyConfig: { pepper: TEST_PEPPER, pepperVersion: 1 },
+      rateLimitConfig: HIGH_RATE_LIMITS,
+    });
+  }
+
+  function authHeaders(rawKey, extra = {}) {
+    return { authorization: `Bearer ${rawKey}`, ...extra };
+  }
 
   async function withServer(app, run) {
     const server = await new Promise((resolve) => {
@@ -331,29 +366,25 @@ describe('workflow draft HTTP routes', () => {
     }
   }
 
-  it('rejects workflow routes when no verified tenant context resolver is available', async () => {
-    const app = createApp();
+  it('rejects workflow routes when the API key is missing', async () => {
+    const app = makeApp();
 
     await withServer(app, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/workflows`);
       assert.equal(response.status, 401);
       const body = await response.json();
       assert.equal(body.error.code, 'UNAUTHENTICATED');
+      assert.equal(body.error.message, 'Authentication failed.');
     });
   });
 
-  it('creates and saves drafts only for the verified tenant and ignores X-Tenant-Id', async () => {
-    // Future Task 3 authentication plugs into this resolver. The routes read
-    // the tenant only from the verified context returned here.
-    const app = createApp({ resolveTenantContext: async () => contextA });
+  it('creates and saves drafts only for the verified tenant and rejects X-Tenant-Id spoofing', async () => {
+    const app = makeApp();
 
     await withServer(app, async (baseUrl) => {
       const createResponse = await fetch(`${baseUrl}/workflows`, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-tenant-id': String(tenantB._id),
-        },
+        headers: authHeaders(keyA, { 'content-type': 'application/json' }),
         body: JSON.stringify({
           name: 'HTTP draft',
           slug: 'http-draft',
@@ -368,12 +399,38 @@ describe('workflow draft HTTP routes', () => {
       const stored = await models.Workflow.findById(workflowId).lean().exec();
       assert.equal(String(stored.tenantId), String(tenantA._id));
 
-      const saveResponse = await fetch(`${baseUrl}/workflows/${workflowId}/draft`, {
-        method: 'PUT',
-        headers: {
+      // A mismatched X-Tenant-Id header is rejected and creates nothing.
+      const spoofCreate = await fetch(`${baseUrl}/workflows`, {
+        method: 'POST',
+        headers: authHeaders(keyA, {
           'content-type': 'application/json',
           'x-tenant-id': String(tenantB._id),
-        },
+        }),
+        body: JSON.stringify({ name: 'Spoofed', slug: 'spoofed', draft: validDraft() }),
+      });
+      assert.equal(spoofCreate.status, 403);
+      assert.equal((await spoofCreate.json()).error.code, 'TENANT_ISOLATION_VIOLATION');
+      assert.equal(await models.Workflow.countDocuments({}), 1);
+
+      // A mismatched X-Tenant-Id header cannot save a draft either.
+      const spoofSave = await fetch(`${baseUrl}/workflows/${workflowId}/draft`, {
+        method: 'PUT',
+        headers: authHeaders(keyA, {
+          'content-type': 'application/json',
+          'x-tenant-id': String(tenantB._id),
+        }),
+        body: JSON.stringify({ draftRevision: 0, draft: validDraft() }),
+      });
+      assert.equal(spoofSave.status, 403);
+      const stillUnchanged = await workflows.findById(contextA, workflowId);
+      assert.equal(stillUnchanged.draftRevision, 0);
+
+      const saveResponse = await fetch(`${baseUrl}/workflows/${workflowId}/draft`, {
+        method: 'PUT',
+        headers: authHeaders(keyA, {
+          'content-type': 'application/json',
+          'x-tenant-id': String(tenantA._id),
+        }),
         body: JSON.stringify({
           draftRevision: 0,
           draft: validDraft(),
@@ -386,14 +443,14 @@ describe('workflow draft HTTP routes', () => {
 
       const staleResponse = await fetch(`${baseUrl}/workflows/${workflowId}/draft`, {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        headers: authHeaders(keyA, { 'content-type': 'application/json' }),
         body: JSON.stringify({ draftRevision: 0, draft: validDraft() }),
       });
       assert.equal(staleResponse.status, 409);
 
       const invalidResponse = await fetch(`${baseUrl}/workflows/${workflowId}/draft`, {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        headers: authHeaders(keyA, { 'content-type': 'application/json' }),
         body: JSON.stringify({
           draftRevision: 1,
           draft: {
@@ -425,18 +482,25 @@ describe('workflow draft HTTP routes', () => {
       draft: validDraft(),
     });
 
-    const app = createApp({ resolveTenantContext: async () => contextA });
+    const app = makeApp();
 
     await withServer(app, async (baseUrl) => {
-      const getResponse = await fetch(`${baseUrl}/workflows/${workflowB._id}`);
+      const getResponse = await fetch(`${baseUrl}/workflows/${workflowB._id}`, {
+        headers: authHeaders(keyA),
+      });
       assert.equal(getResponse.status, 404);
 
       const saveResponse = await fetch(`${baseUrl}/workflows/${workflowB._id}/draft`, {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        headers: authHeaders(keyA, { 'content-type': 'application/json' }),
         body: JSON.stringify({ draftRevision: 0, draft: validDraft() }),
       });
       assert.equal(saveResponse.status, 404);
+
+      const getAsB = await fetch(`${baseUrl}/workflows/${workflowB._id}`, {
+        headers: authHeaders(keyB),
+      });
+      assert.equal(getAsB.status, 200);
     });
 
     const unchangedB = await workflows.findById(contextB, workflowB._id);
