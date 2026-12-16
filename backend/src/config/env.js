@@ -30,6 +30,13 @@ const envSchema = z.object({
   WORKFLOW_MAX_NODES: z.coerce.number().int().min(1).max(500).default(100),
   WORKFLOW_MAX_EDGES: z.coerce.number().int().min(1).max(1000).default(250),
 
+  // Week 2 execution engine bounds. These are hard caps; individual HTTP tasks
+  // can request smaller values in their validated node configuration.
+  EXECUTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),
+  HTTP_TASK_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
+  HTTP_TASK_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(0),
+  HTTP_TASK_RETRY_BACKOFF_MS: z.coerce.number().int().min(0).max(5_000).default(50),
+
   // API key authentication. API_KEY_PEPPER is required by the API server and
   // by the provisioning script, but optional here so health and unit tests can
   // load without secrets. API-key operations fail safely when it is missing.

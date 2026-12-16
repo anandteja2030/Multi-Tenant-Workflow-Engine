@@ -17,6 +17,8 @@ export const API_KEY_SCOPES = Object.freeze([
   'workflows:write',
   'keys:read',
   'keys:write',
+  'executions:read',
+  'executions:write',
 ]);
 
 export const DEFAULT_API_KEY_SCOPES = Object.freeze(['workflows:read', 'workflows:write']);

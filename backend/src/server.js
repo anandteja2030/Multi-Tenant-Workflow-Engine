@@ -1,7 +1,8 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger, redactSensitiveText } from './config/logger.js';
-import { connectDatabase, disconnectDatabase } from './db/connection.js';
+import { connectDatabase, disconnectDatabase, getDatabase } from './db/connection.js';
+import { recoverInterruptedExecutionsForAllTenants } from './modules/execution/recovery.js';
 
 if (!env.API_KEY_PEPPER) {
   logger.error(
@@ -22,6 +23,23 @@ let shuttingDown = false;
 
 async function start() {
   await connectDatabase();
+
+  try {
+    const recovered = await recoverInterruptedExecutionsForAllTenants(getDatabase().models, {
+      logger,
+    });
+    if (recovered.length > 0) {
+      logger.warn({ recoveredExecutions: recovered.length }, 'Recovered interrupted executions');
+    }
+  } catch (error) {
+    logger.error(
+      {
+        errorName: error?.name,
+        errorMessage: redactSensitiveText(error?.message),
+      },
+      'Interrupted execution recovery failed',
+    );
+  }
 
   server = app.listen(env.PORT, () => {
     logger.info(

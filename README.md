@@ -4,11 +4,12 @@ Project 1 of the enterprise web development assignment. The product target is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 complete after the final hardening sprint.** The
+**Current status: Week 1 complete and Week 2 Tasks 1 and 2 complete.** The
 repository contains the tenant-isolated MongoDB foundation, the visual DAG
-workflow editor, and secure tenant API middleware. Workflow publishing,
-immutable versions, and the Week 2 execution and saga engine are not
-implemented.
+workflow editor, secure tenant API middleware, the Node.js state-machine
+execution engine, and Saga orchestration with compensation. Workflow
+publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB Change
+Streams, distributed workers, and Week 3/4 features are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
@@ -30,8 +31,15 @@ Week 1 delivers three working layers:
    context middleware, rejection of `X-Tenant-Id` and client `tenantId`
    spoofing, IP and tenant rate limits, Helmet headers, safe CORS, request IDs,
    redacted logs, and OpenAPI documentation.
+4. **Week 2 execution and Saga layer (Tasks 1 and 2):** persisted execution,
+   node, history, and Saga records; an explicit execution state machine with
+   atomic transitions; DAG execution for Trigger, Task, Condition, and End
+   nodes; safe HTTP tasks with bounded retries and timeouts; idempotency and
+   duplicate-execution protection; reverse-order compensation with persisted
+   attempts; and restart recovery.
 
-Implemented and planned work are listed in separate sections below.
+Implemented and planned work are listed in separate sections below. Week 2 Task
+3 (MongoDB Change Streams) is deliberately not implemented.
 
 ## Technology stack
 
@@ -55,7 +63,8 @@ flowchart LR
     B[React + React Flow client in memory API key] -->|HTTPS + Authorization: Bearer| API[One Express 5 API instance]
     API -->|serves API, docs, and built React files| B
     API -->|Mongoose tenant-scoped queries| DB[(MongoDB Atlas M0 workflow_engine)]
-    API -.->|planned, not implemented| E[Week 2 execution and saga layer]
+    API -->|state machine, DAG runner, safe HTTP tasks, Saga compensation| E[Week 2 execution and Saga layer Tasks 1 and 2]
+    E --> DB
 ```
 
 - One Express instance serves `/api/v1` routes, OpenAPI docs, and the built
@@ -72,13 +81,19 @@ The database name is `workflow_engine`. Collections:
 
 ```text
 workflow_engine
-├── tenants          # global control records (no tenantId)
-├── workflows        # tenant-owned drafts and metadata
-└── apikeys          # tenant-owned API-key records (HMAC hash only)
+├── tenants             # global control records (no tenantId)
+├── workflows           # tenant-owned drafts and metadata
+├── apikeys             # tenant-owned API-key records (HMAC hash only)
+├── workflowexecutions  # tenant-owned execution state and immutable draft snapshot
+├── nodeexecutions      # tenant-owned per-node execution results
+├── executionevents     # tenant-owned state transition history
+└── sagas               # tenant-owned Saga progress, forward steps, and compensation attempts
 ```
 
-`workflowversions` is planned for a later Week 1 task and is not implemented.
-No database is created per tenant.
+`workflowversions` is still planned and is not implemented. Week 2 executions
+use an immutable graph snapshot of the current saved draft with
+`workflowVersion: "draft:<draftRevision>"` and a SHA-256 snapshot hash. No
+database is created per tenant.
 
 ### Required indexes
 
@@ -89,9 +104,18 @@ No database is created per tenant.
 | `apikeys` | `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped key listing |
 | `workflows` | `{ tenantId: 1, slug: 1 }` | Unique inside one tenant |
 | `workflows` | `{ tenantId: 1, updatedAt: -1 }` | Tenant-scoped listing |
+| `workflowexecutions` | `{ tenantId: 1, executionId: 1 }` | Unique execution lookup inside one tenant |
+| `workflowexecutions` | `{ tenantId: 1, idempotencyKey: 1 }` | Partial unique index when `idempotencyKey` is a string |
+| `workflowexecutions` | `{ tenantId: 1, activeLock: 1 }` | Partial unique index when `activeLock` exists; one active execution per workflow |
+| `workflowexecutions` | `{ tenantId: 1, workflowId: 1, createdAt: -1 }`, `{ tenantId: 1, status: 1, updatedAt: -1 }`, `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped execution listing and filtering |
+| `nodeexecutions` | `{ tenantId: 1, executionId: 1, nodeId: 1 }` | Unique node execution per execution step |
+| `nodeexecutions` | `{ tenantId: 1, executionId: 1, order: 1 }`, `{ tenantId: 1, workflowId: 1, createdAt: -1 }` | Tenant-scoped node details |
+| `executionevents` | `{ tenantId: 1, executionId: 1, createdAt: 1 }`, `{ tenantId: 1, workflowId: 1, createdAt: -1 }` | Tenant-scoped state history |
+| `sagas` | `{ tenantId: 1, sagaId: 1 }`, `{ tenantId: 1, workflowExecutionId: 1 }` | Unique Saga lookups inside one tenant |
+| `sagas` | `{ tenantId: 1, status: 1, updatedAt: -1 }` | Tenant-scoped Saga listing and recovery |
 
-All workflow indexes begin with `tenantId`. Tenant-owned queries include the
-verified `tenantId` in every filter, count, update, and delete.
+All tenant-owned collection indexes begin with `tenantId`. Tenant-owned queries
+include the verified `tenantId` in every filter, count, update, and delete.
 
 ### Verified tenant context
 
@@ -154,9 +178,13 @@ or suspended-tenant keys fail with the same generic error.
 | `workflows:write` | Create workflows and save drafts |
 | `keys:read` | List and identify keys for the tenant |
 | `keys:write` | Create, rotate, and revoke keys for the tenant |
+| `executions:read` | Read executions, node details, state history, and Saga state for the tenant |
+| `executions:write` | Start executions and cancel PENDING or WAITING executions for the tenant |
 
-New keys without an explicit scope list get `workflows:read` and
-`workflows:write`.
+New keys without an explicit scope list still get only `workflows:read` and
+`workflows:write`. Add `executions:read` and/or `executions:write` when a key
+needs execution access. The provisioning script creates keys with all six
+scopes unless `--scopes` is given.
 
 ### Key management endpoints
 
@@ -293,6 +321,245 @@ increments it. If another save changed the draft first, the server returns HTTP
 a conflict message with a **Reload latest** action. The client never sends a
 tenant ID; the server uses only the verified tenant context.
 
+## Week 2 execution engine and Saga orchestration
+
+Week 2 Tasks 1 and 2 are implemented in `backend/src/modules/execution/`. Every
+operation uses the verified tenant context and tenant-leading indexes. No
+Change Streams, workers, queues, or Redis are used.
+
+### Execution state machine
+
+States:
+
+| State | Meaning |
+| --- | --- |
+| `PENDING` | Execution record exists but has not started |
+| `RUNNING` | DAG nodes are executing |
+| `WAITING` | Reserved state for a safe paused execution |
+| `COMPLETED` | All reachable nodes completed successfully |
+| `FAILED` | The workflow or compensation failed without full compensation |
+| `COMPENSATING` | The workflow failed and completed compensatable steps are rolling back |
+| `COMPENSATED` | The workflow failed, and all required compensations succeeded |
+| `CANCELLED` | Execution was cancelled while cancellation was safe |
+
+Allowed transitions are enforced in code (`execution-state-machine.js`):
+
+- `PENDING` -> `RUNNING`, `FAILED`, `CANCELLED`
+- `RUNNING` -> `WAITING`, `COMPLETED`, `FAILED`, `COMPENSATING`, `CANCELLED`
+- `WAITING` -> `RUNNING`, `FAILED`, `CANCELLED`
+- `COMPENSATING` -> `COMPENSATED`, `FAILED`, `CANCELLED`
+- Terminal states `COMPLETED`, `FAILED`, `COMPENSATED`, `CANCELLED` have no outgoing transitions.
+
+Invalid transitions return HTTP 409 `INVALID_STATE_TRANSITION`. State changes
+use an atomic MongoDB filter on the verified `tenantId`, `executionId`, and the
+previously observed status. Concurrent transitions cannot both succeed. Each
+successful transition records an `executionevents` row with timestamp, from/to
+state, node ID, reason, and safe metadata.
+
+### DAG execution lifecycle
+
+1. `POST /api/v1/executions` validates the request and checks that the tenant is
+   active. Tenant identity comes only from the API key.
+2. The service loads the workflow inside the verified tenant, validates the
+   saved draft graph, runs publish-readiness structure checks (one trigger, at
+   least one end, reachable nodes, complete true/false condition branches), and
+   validates task and compensation configuration before creating an execution.
+   Invalid graphs or configurations return HTTP 422 and create no execution.
+3. The service stores an immutable snapshot of the normalized graph in
+   `workflowexecutions.workflowSnapshot` with `workflowVersion`
+   `draft:<draftRevision>` and a SHA-256 hash. Later draft edits do not change
+   this execution.
+4. Node execution records are created as `PENDING`, and a Saga record is
+   created as `RUNNING`. A unique partial index on `(tenantId, activeLock)`
+   prevents a second active execution for the same workflow.
+5. The runner starts at the single Trigger node and follows dependency edges:
+   - Trigger marks the start and follows its one outgoing edge.
+   - Task executes its action, follows its one outgoing edge, and records a
+     Saga step before and after the action.
+   - Condition evaluates the safe expression language and takes exactly one
+     `true` or `false` branch.
+   - End completes the path.
+   - Nodes on the branch that was not taken or not reached after a failure are
+     marked `SKIPPED` with a reason (`branch_not_taken`, `upstream_failed`, or
+     `execution_interrupted`).
+   - A node cannot run twice in one execution. Missing nodes, invalid edges, or
+     multiple active incoming paths fail safely with `MISSING_DEPENDENCY` or
+     `INVALID_EXECUTION_PATH`.
+6. On success, the execution becomes `COMPLETED` and the Saga becomes
+   `COMPLETED`. Progress counts completed, skipped, and failed nodes.
+
+Condition expressions use a deliberately tiny parser: `path operator literal`,
+for example `order.total > 100` or `input.status == "paid"`. Supported operators
+are `==`, `!=`, `>`, `>=`, `<`, `<=`. Literals are quoted strings, numbers,
+`true`, `false`, or `null`. Paths read only own properties of the execution
+`input`. Missing paths evaluate to false. JavaScript is never evaluated, so
+function calls, globals, and arbitrary code are rejected.
+
+### Task handlers and safe HTTP configuration
+
+Task handlers are registered in `node-executor.registry.js`; new node types can
+be added without changing the state machine or persistence layer. No tenant
+code is executed.
+
+| Action | Week 2 behavior |
+| --- | --- |
+| `http_request` | Real HTTP call with validated `http`/`https` URL, method allowlist, safe headers, JSON/text body, timeout, bounded retries, and `Idempotency-Key`. Response bodies are never stored or logged. |
+| `transform_data` | Safe metadata-only transform with an optional `note` of at most 500 characters. |
+| `delay` | Bounded wait from `0` to `5000` ms. |
+| `send_email` | Safe simulation placeholder because no paid email provider is approved. It records `{ simulated: true, recipientCount }` and does **not** send email. |
+
+`http_request` configuration is a JSON object in the existing task `config`
+text field (maximum 1000 characters), for example:
+
+```json
+{
+  "url": "https://example.com/webhook",
+  "method": "POST",
+  "headers": { "X-Event": "order" },
+  "body": { "orderId": 10 },
+  "timeoutMs": 2000,
+  "maxRetries": 2,
+  "retryBackoffMs": 100,
+  "idempotencyKey": "order-10",
+  "compensation": {
+    "type": "http_request",
+    "url": "https://example.com/webhook/rollback",
+    "method": "POST"
+  }
+}
+```
+
+Validation rules:
+
+- URLs must use `http` or `https`, cannot contain embedded credentials, and
+  block cloud metadata hosts. Redirects are not followed.
+- Methods are `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`. `GET` cannot have a
+  body. Headers cannot override `Host`, `Content-Length`, `Transfer-Encoding`,
+  `Connection`, `Proxy-Authorization`, or `Idempotency-Key`.
+- `timeoutMs`: 100 to 30000 ms; default `HTTP_TASK_TIMEOUT_MS`.
+- `maxRetries`: 0 to 3 for forward HTTP tasks; default `HTTP_TASK_MAX_RETRIES`.
+  Retries apply to network errors, timeouts, HTTP 429, and HTTP 5xx responses.
+  Other 4xx responses fail immediately. Backoff is
+  `min(retryBackoffMs * 2^(attempt-1), 5000)` ms.
+- The request sends `Idempotency-Key` on every attempt: the configured key or
+  `<executionId>:<nodeId>`. Response bodies and headers are never persisted.
+- Errors are sanitized: HTTP failures store only the status code, timeouts use
+  `HTTP_TASK_TIMEOUT`, network failures use `HTTP_TASK_NETWORK_ERROR`, and URLs,
+  headers, and bodies are excluded from API responses and logs.
+
+### Execution API endpoints
+
+All routes require a Bearer API key, verified tenant context, and the matching
+scope. Cross-tenant execution or Saga IDs return 404.
+
+| Route | Scope | Effect |
+| --- | --- | --- |
+| `POST /api/v1/executions` | `executions:write` | Validate the workflow, create an execution snapshot, and run it. Returns 201 for a new execution or 200 with `Idempotency-Replayed: true` for an idempotent replay. |
+| `GET /api/v1/executions` | `executions:read` | Paginated tenant list with `limit`, `skip`, `sort`, `workflowId`, and `status` filters. |
+| `GET /api/v1/executions/:executionId` | `executions:read` | Execution status, current node, progress, retry summary, error, input/output metadata, and version reference. |
+| `GET /api/v1/executions/:executionId/nodes` | `executions:read` | Node-level statuses, outputs, errors, retry counts, and skip reasons. |
+| `GET /api/v1/executions/:executionId/history` | `executions:read` | Ordered state transition history. |
+| `GET /api/v1/executions/:executionId/saga` | `executions:read` | Saga status, failure reason, forward steps, compensation steps, attempt history, and compensation summary. |
+| `POST /api/v1/executions/:executionId/cancel` | `executions:write` | Cancel safely from `PENDING` or `WAITING`. Other states return 409 `INVALID_STATE_TRANSITION`. |
+
+Execution responses omit the stored workflow snapshot and internal active lock.
+The API returns metadata, progress, outputs, and sanitized errors only. The
+workflow snapshot stores the existing bounded workflow definition (including
+task config) for execution and compensation recovery; do not place secrets in
+workflow node config text.
+
+### Saga orchestration and compensation
+
+A Saga is persisted for every execution in `sagas` with a unique `sagaId`,
+`tenantId`, workflow execution ID, lifecycle status, failure reason, forward
+step records, compensation handler name, per-step compensation status, attempt
+history, and summary counts.
+
+Saga lifecycle states: `RUNNING`, `COMPLETED`, `FAILED`, `COMPENSATING`,
+`COMPENSATED`, `PARTIALLY_COMPENSATED`, and `CANCELLED`. Allowed transitions:
+`RUNNING` -> `COMPLETED`, `FAILED`, `COMPENSATING`, `CANCELLED`;
+`COMPENSATING` -> `COMPENSATED`, `PARTIALLY_COMPENSATED`, `FAILED`, `CANCELLED`.
+
+Forward execution for each Task node:
+
+1. The Saga step is persisted as `RUNNING` before the action starts.
+2. The action runs with an idempotency key where supported.
+3. Success persists `COMPLETED`, output metadata, retry count, and the
+   compensation association. Failure persists `FAILED` and a sanitized error.
+
+Compensation handlers are an explicit registry (`compensation.registry.js`):
+
+- `http_request`: validated HTTP rollback call with its own timeout and bounded
+  retries (0 to 2); sends `<executionId>:<nodeId>:compensate` as
+  `Idempotency-Key`.
+- `noop`: explicit no-op compensation for tasks without an external rollback.
+
+Compensatable task configuration is validated before execution starts. Unknown
+handler types, invalid URLs, or unsupported settings reject the start with HTTP
+422, before any side effect runs.
+
+Compensation behavior after a downstream failure:
+
+1. The failed forward step is marked `FAILED`. Unexecuted nodes become
+   `SKIPPED` with `upstream_failed`.
+2. Completed compensatable steps are collected. Execution moves
+   `RUNNING` -> `COMPENSATING`; the Saga moves `RUNNING` -> `COMPENSATING` with
+   the original failure reason.
+3. Compensation runs in **reverse completion order**. Each step persists
+   `RUNNING`, every attempt (`SUCCEEDED` or `FAILED` with error and duration),
+   and its final `COMPLETED` or `FAILED` status.
+4. A failed compensation does not stop later compensations. If every required
+   compensation succeeds, execution and Saga become `COMPENSATED`. If any
+   compensation fails after its retry limit, execution becomes `FAILED` and
+   Saga becomes `PARTIALLY_COMPENSATED`; original failure stays in
+   `execution.error` and `saga.failureReason`, while compensation failures are
+   stored separately per step and in `output.compensation.failedSteps`.
+
+A Saga is **not** a distributed database transaction. Compensation is a
+best-effort business rollback. External systems may have side effects that
+cannot be reversed, or a process may stop between an external call and the
+status write. Operators must inspect `PARTIALLY_COMPENSATED`, failed attempts,
+and interrupted records.
+
+### Idempotency, retries, and delivery guarantees
+
+- `POST /api/v1/executions` accepts an optional same-tenant `idempotencyKey`
+  (8 to 128 characters). Repeating the same workflow and input returns the
+  original execution with HTTP 200 and `Idempotency-Replayed: true`. Reusing
+  the key for different input or workflow returns HTTP 409 `CONFLICT`.
+- A partial unique index on `(tenantId, activeLock)` allows only one active
+  execution per workflow. A concurrent duplicate returns HTTP 409
+  `ACTIVE_EXECUTION_EXISTS`. Terminal states release the lock.
+- HTTP forward retries are bounded by `maxRetries` (0 to 3) and an overall
+  execution timeout (`EXECUTION_TIMEOUT_MS`). Compensation retries are bounded
+  to 0 to 2 per step. There are no infinite retry loops.
+- **Delivery guarantee:** external side effects are **at most once attempted per
+  flow, not exactly once**. Idempotency keys and `Idempotency-Key` headers
+  reduce duplicate external effects, but a crash after a successful side effect
+  and before the result write can still leave a `RUNNING` step. Recovery marks
+  interrupted work for inspection. No exactly-once claim is made.
+
+### Restart recovery
+
+On startup, after MongoDB connects, the server runs recovery for each tenant
+using a verified tenant context. Startup recovery is privileged maintenance, not
+a public cross-tenant repository method:
+
+- Active `PENDING`, `RUNNING`, or `WAITING` executions are marked `FAILED` with
+  error code `EXECUTION_INTERRUPTED`. Unfinished nodes become `SKIPPED` with
+  `execution_interrupted`. A `RUNNING` Saga becomes `FAILED` with the same
+  reason. The active lock is released so the workflow can run again.
+- An interrupted execution in `COMPENSATING` with a `COMPENSATING` Saga resumes
+  compensation from persisted Saga progress and snapshot configuration. It ends
+  `COMPENSATED` when all remaining compensations succeed, or `FAILED` with a
+  `PARTIALLY_COMPENSATED` Saga when they do not.
+- Persisted execution, node, history, and Saga records remain available for
+  inspection after restart.
+
+Execution is synchronous in Tasks 1 and 2: the start request waits for the
+workflow to finish. There are no background workers, scheduled jobs, or Change
+Streams yet. Safe cancellation is available for `PENDING` or `WAITING` records.
+
 ## Express API quality and security
 
 - Middleware order: request ID and request logging, Helmet headers, restricted
@@ -328,8 +595,9 @@ npm run openapi
 
 The specification documents authentication, tenant security, API-key
 management, rotation and revocation, workflow draft creation, retrieval,
-validation, draft updates, errors, and rate limits. It documents only routes
-that exist.
+validation, draft updates, execution and Saga endpoints, errors, and rate
+limits. It documents only routes that exist and does not document Change
+Streams or other unimplemented features.
 
 ## Local installation and run
 
@@ -440,6 +708,22 @@ curl -s -X POST http://localhost:5000/api/v1/api-keys/<keyId>/rotate \
 
 curl -s -X POST http://localhost:5000/api/v1/api-keys/<newKeyId>/revoke \
   -H "Authorization: Bearer $ADMIN_KEY"
+
+# Start an execution of a saved workflow (key needs executions:write)
+curl -s -X POST http://localhost:5000/api/v1/executions \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"workflowId": "<workflowId>", "idempotencyKey": "order-1234-run-1", "input": {"order": {"total": 150}}}'
+
+# Inspect execution, nodes, state history, and Saga state
+curl -s http://localhost:5000/api/v1/executions/<executionId> -H "Authorization: Bearer $API_KEY"
+curl -s http://localhost:5000/api/v1/executions/<executionId>/nodes -H "Authorization: Bearer $API_KEY"
+curl -s http://localhost:5000/api/v1/executions/<executionId>/history -H "Authorization: Bearer $API_KEY"
+curl -s http://localhost:5000/api/v1/executions/<executionId>/saga -H "Authorization: Bearer $API_KEY"
+
+# Cancel an execution only when it is PENDING or WAITING
+curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
+  -H "Authorization: Bearer $API_KEY"
 ```
 
 ### Error responses
@@ -450,8 +734,10 @@ curl -s -X POST http://localhost:5000/api/v1/api-keys/<newKeyId>/revoke \
 | 401 | `UNAUTHENTICATED` | Missing, malformed, invalid, expired, revoked, or suspended-tenant key |
 | 403 | `FORBIDDEN` | Missing required scope |
 | 403 | `TENANT_ISOLATION_VIOLATION` | Supplied tenant ID conflicts with the verified tenant |
-| 404 | `NOT_FOUND` | Route, workflow, or key not found for the verified tenant |
-| 409 | `CONFLICT` | Draft revision conflict, duplicate unique value, or rotating an inactive key |
+| 404 | `NOT_FOUND` | Route, workflow, key, execution, or Saga not found for the verified tenant |
+| 409 | `CONFLICT` | Draft revision conflict, duplicate unique value, rotating an inactive key, or an idempotency key reused with different input |
+| 409 | `ACTIVE_EXECUTION_EXISTS` | Another active execution already exists for the workflow |
+| 409 | `INVALID_STATE_TRANSITION` | Execution or Saga state does not allow the requested transition or cancellation |
 | 413 | `PAYLOAD_TOO_LARGE` | Body exceeds 256 KB |
 | 422 | `VALIDATION_ERROR` | Invalid body, query, ID, draft graph, or key request |
 | 429 | `RATE_LIMITED` | IP or tenant/key limit exceeded; includes `Retry-After` |
@@ -468,6 +754,10 @@ curl -s -X POST http://localhost:5000/api/v1/api-keys/<newKeyId>/revoke \
 | `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
 | `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
 | `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
+| `backend/.env` | `EXECUTION_TIMEOUT_MS` | Overall execution timeout in milliseconds; default `30000` (range 100 to 300000) |
+| `backend/.env` | `HTTP_TASK_TIMEOUT_MS` | Default per-attempt HTTP task timeout; default `5000` (range 100 to 60000) |
+| `backend/.env` | `HTTP_TASK_MAX_RETRIES` | Default bounded forward HTTP retries; default `0` (range 0 to 3) |
+| `backend/.env` | `HTTP_TASK_RETRY_BACKOFF_MS` | Default initial HTTP retry backoff; default `50` (range 0 to 5000) |
 | `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required; at least 32 characters |
 | `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
 | `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP limit window in milliseconds; default `60000` |
@@ -501,6 +791,15 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
   Week 1 provision-to-isolation flow, graph validation, editor undo/redo,
   delete selection, auto-layout, import/export, structure readiness, and draft
   revision conflicts.
+- Week 2 tests cover legal and illegal execution/Saga transitions, successful
+  multi-node and conditional-branch DAG execution, invalid graphs and
+  configuration, missing dependencies, failed HTTP tasks, retries, timeouts,
+  idempotency replay/conflicts, active duplicate protection, atomic concurrent
+  transitions, safe cancellation, tenant isolation and scopes, successful Saga
+  completion, reverse-order compensation, compensation failure and partial
+  compensation, sanitized errors/logs, and restart recovery (including resuming
+  persisted compensation). Integration tests use real temporary MongoDB and a
+  real local HTTP server for external calls and compensation.
 - Frontend tests run with Node's test runner against the pure validation,
   transfer, layout, and Zustand store modules.
 
@@ -540,6 +839,13 @@ No secrets are needed. It uses no paid services.
   editor toolbar or send it as `Authorization: Bearer`.
 - **API returns 403 on workflow routes:** the key needs `workflows:read` for
   reads or `workflows:write` for saves.
+- **API returns 403 on execution routes:** the key needs `executions:read` for
+  inspection or `executions:write` for starting and cancelling executions.
+- **Execution start returns 409:** `ACTIVE_EXECUTION_EXISTS` means another
+  execution of the workflow is active; `CONFLICT` can mean an idempotency key
+  was reused with different input or workflow.
+- **Execution start returns 422:** check the saved draft graph, condition
+  expression, HTTP task configuration, and compensation configuration.
 - **Draft save returns 409:** another save changed the draft. Use **Reload
   latest** after copying any local edits you need.
 - **429 responses:** wait for the `Retry-After` seconds. Limits reset when the
@@ -553,19 +859,43 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Workflow publishing, immutable `workflowversions`, publishing validation
-  enforcement on a separate endpoint, and deployment automation are not
-  implemented yet.
-- Week 2 is not started: no saga execution engine, no workers, no queues, no
-  retries, and no MongoDB Change Streams.
+- Week 2 Tasks 1 and 2 (state-machine execution and Saga compensation) are
+  implemented. Week 2 Task 3 (MongoDB Change Streams), distributed workers,
+  queues, scheduled jobs, webhook ingestion, and Week 3/4 features are not
+  implemented.
+- Workflow publishing, immutable `workflowversions`, a publish validation
+  endpoint, and deployment automation are not implemented yet. Execution uses
+  an immutable snapshot of the current saved draft and labels it
+  `draft:<draftRevision>`.
+- Execution is synchronous in one API process. Long tasks are bounded by
+  `EXECUTION_TIMEOUT_MS`; there is no background continuation or worker pool.
+- Saga compensation is best-effort and is **not** a distributed database
+  transaction or an exactly-once guarantee. External side effects may still
+  happen once even if a response is lost, and a process stop around an external
+  call can leave a step marked interrupted.
+- Startup recovery marks interrupted `PENDING`, `RUNNING`, and `WAITING`
+  executions failed for review. It resumes interrupted compensation from
+  persisted Saga state, but it does not automatically re-run a failed forward
+  workflow or reverse external effects that have no configured compensation.
+- Safe cancellation is allowed only for `PENDING` or `WAITING` executions; the
+  synchronous API cannot cancel a currently running HTTP call.
+- The `http_request` handler validates URLs, blocks credentials and common
+  cloud metadata hosts, and does not follow redirects, but full private-network
+  egress filtering is not implemented. Treat workflow authors as trusted
+  tenant operators and do not put secrets in node configuration text.
+- `send_email` is a safe simulation placeholder only; no paid email provider is
+  used. `transform_data` is a metadata-only safe transform, and `delay` is
+  bounded to 5000 ms.
+- Response bodies and headers from external HTTP calls are never stored in
+  execution or Saga records. Configuration text and small input/output metadata
+  are stored; snapshot and input sizes are bounded.
 - Rate limits are in-memory in one API process. Counts reset on restart, and
   the service does not scale horizontally.
 - One active `API_KEY_PEPPER` version is used at a time. `pepperVersion` is
   stored and checked, but multi-pepper rotation/migration is not implemented.
 - API-key rotation immediately revokes the replaced key; there is no timed
   overlap window.
-- The paragraph nodes store plain-text configuration only. No user code runs,
-  and execution of HTTP/email/transform/delay actions is not implemented.
+- No arbitrary user code runs on the server.
 - The frontend holds the API key in memory only. Refreshing the page clears it,
   and there is no human login or public admin UI.
 - The Render Free deployment is a demonstration target. It is not always on,
@@ -579,8 +909,12 @@ No secrets are needed. It uses no paid services.
 | --- | --- | --- |
 | Week 1 | Shared MongoDB foundation, tenant isolation, visual DAG editor, API-key authentication, rate limits, hardening sprint, tests, CI, docs | **Complete** |
 | Week 1 later tasks (planned) | Publishing, immutable `workflowversions`, publish validation endpoint, Render deployment preparation | Not started |
-| Week 2+ (not started) | Saga execution engine, distributed workers, retries, durable run state, Change Streams if separately approved | Not started |
+| Week 2 Task 1 | Node.js state-machine execution engine, execution/node/history models, DAG runner, safe HTTP handler, execution APIs, idempotency, timeouts, restart recovery, tests | **Complete** |
+| Week 2 Task 2 | Saga model, forward step persistence, compensation registry, reverse-order compensation, partial compensation reporting, Saga inspection API, tests | **Complete** |
+| Week 2 Task 3 (planned) | MongoDB Change Streams | Not started; await review and approval |
+| Week 3+ (planned) | Distributed workers, queues, scheduled/webhook triggers, and later features | Not started |
 
-**Stop point:** Week 1 is complete and Week 2 has not been started. Do not add
-Redis, paid services, or a database per tenant. Any Week 2 work needs explicit
-approval.
+**Stop point:** Week 2 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
+Change Streams) and later work are not started and need explicit approval.
+Preserve the approved architecture: no Redis, no paid services, no paid
+infrastructure, and no database per tenant.

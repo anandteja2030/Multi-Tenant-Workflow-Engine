@@ -46,9 +46,15 @@ describe('security logging and helpers', () => {
     assert.ok(paths.includes('/api-keys'));
     assert.ok(paths.includes('/api-keys/{keyId}/rotate'));
     assert.ok(paths.includes('/api-keys/{keyId}/revoke'));
+    assert.ok(paths.includes('/executions'));
+    assert.ok(paths.includes('/executions/{executionId}'));
+    assert.ok(paths.includes('/executions/{executionId}/nodes'));
+    assert.ok(paths.includes('/executions/{executionId}/history'));
+    assert.ok(paths.includes('/executions/{executionId}/saga'));
+    assert.ok(paths.includes('/executions/{executionId}/cancel'));
     assert.ok(paths.includes('/health'));
     assert.ok(paths.includes('/ready'));
     assert.equal(openApiDocument.components.securitySchemes.bearerAuth.scheme, 'bearer');
-    assert.equal(paths.some((path) => /publish|version|run|saga/i.test(path)), false);
+    assert.equal(paths.some((path) => /publish|version|change-stream/i.test(path)), false);
   });
 });

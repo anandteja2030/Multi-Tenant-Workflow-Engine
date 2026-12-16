@@ -39,6 +39,20 @@ export class ConflictError extends AppError {
   }
 }
 
+export class InvalidStateTransitionError extends AppError {
+  constructor(message = 'The requested state transition is not allowed.') {
+    super(message, { status: 409, code: 'INVALID_STATE_TRANSITION' });
+  }
+}
+
+export class ActiveExecutionConflictError extends AppError {
+  constructor(
+    message = 'An active execution already exists for this workflow. Wait for it to finish or cancel it.',
+  ) {
+    super(message, { status: 409, code: 'ACTIVE_EXECUTION_EXISTS' });
+  }
+}
+
 export class TenantIsolationError extends AppError {
   constructor(message = 'The supplied data conflicts with the verified tenant context.') {
     super(message, { status: 403, code: 'TENANT_ISOLATION_VIOLATION' });

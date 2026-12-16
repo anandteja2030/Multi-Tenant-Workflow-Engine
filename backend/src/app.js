@@ -13,6 +13,9 @@ import {
   enforceVerifiedTenantContext,
 } from './middleware/auth.middleware.js';
 import { createRateLimiters } from './middleware/rate-limit.middleware.js';
+import { createExecutionController } from './modules/execution/execution.controller.js';
+import { createExecutionRouter } from './modules/execution/execution.routes.js';
+import { createExecutionServiceForModels } from './modules/execution/execution.service.js';
 import { createApiKeyController } from './modules/identity/api-key.controller.js';
 import { createApiKeyRepository } from './modules/identity/api-key.repository.js';
 import { createApiKeyRouter } from './modules/identity/api-key.routes.js';
@@ -141,6 +144,23 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
     '/api/v1/api-keys',
     ...protectedMiddleware,
     createApiKeyRouter({ controller: identityController }),
+  );
+
+  let executionService = null;
+  const getExecutionService = () => {
+    if (!executionService) {
+      executionService = createExecutionServiceForModels(getDatabase().models, { logger });
+    }
+    return executionService;
+  };
+  const executionController = createExecutionController({
+    getService: getExecutionService,
+  });
+
+  app.use(
+    '/api/v1/executions',
+    ...protectedMiddleware,
+    createExecutionRouter({ controller: executionController }),
   );
 
   // Serve the built React client from the same Express instance when present.

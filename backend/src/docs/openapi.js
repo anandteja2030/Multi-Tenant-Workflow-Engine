@@ -70,15 +70,19 @@ export const openApiDocument = {
   openapi: '3.0.3',
   info: {
     title: 'Multi-Tenant Workflow Engine API',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
-      'Week 1 API for the multi-tenant workflow platform. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
+      'API for the multi-tenant workflow platform. Week 2 Tasks 1 and 2 add state-machine execution and Saga compensation. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
   },
   servers: [{ url: '/api/v1', description: 'Same-origin API base path' }],
   tags: [
     { name: 'Health', description: 'Liveness and readiness checks' },
     { name: 'Workflows', description: 'Tenant-scoped workflow drafts' },
     { name: 'API keys', description: 'Tenant-scoped API key lifecycle' },
+    {
+      name: 'Executions',
+      description: 'State-machine workflow executions, node details, history, and Saga state',
+    },
   ],
   paths: {
     '/health': {
@@ -372,6 +376,221 @@ export const openApiDocument = {
         },
       },
     },
+    '/executions': {
+      get: {
+        tags: ['Executions'],
+        summary: 'List workflow executions for the verified tenant',
+        description:
+          'Requires executions:read. Supports pagination, sorting, workflowId filtering, and status filtering. All filters are tenant-scoped.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          ...listQueryParameters,
+          {
+            name: 'sort',
+            in: 'query',
+            schema: {
+              type: 'string',
+              enum: ['createdAt', '-createdAt', 'updatedAt', '-updatedAt'],
+            },
+            description: 'Sort executions by creation or update time.',
+          },
+          {
+            name: 'workflowId',
+            in: 'query',
+            schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' },
+            description: 'Filter by workflow ID inside the verified tenant.',
+          },
+          {
+            name: 'status',
+            in: 'query',
+            schema: {
+              type: 'string',
+              enum: [
+                'PENDING',
+                'RUNNING',
+                'WAITING',
+                'COMPLETED',
+                'FAILED',
+                'COMPENSATING',
+                'COMPENSATED',
+                'CANCELLED',
+              ],
+            },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Tenant execution page.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/Execution' } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+      post: {
+        tags: ['Executions'],
+        summary: 'Start a workflow execution from the current saved draft',
+        description:
+          'Requires executions:write. Validates the saved draft graph and task/compensation configuration, stores an immutable snapshot of the graph, then runs the DAG. A same-tenant idempotencyKey replays the stored execution with 200 and Idempotency-Replayed: true. A different active execution of the same workflow returns 409 ACTIVE_EXECUTION_EXISTS. Execution is synchronous in this phase; no exactly-once guarantee is made for external side effects.',
+        security: [{ bearerAuth: [] }],
+        requestBody: jsonBody({ $ref: '#/components/schemas/StartExecutionRequest' }),
+        responses: {
+          201: jsonResponse('Execution finished or created and run.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Execution' } },
+          }),
+          200: jsonResponse('Idempotent replay of an existing execution.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Execution' } },
+          }),
+          404: errorResponse('Workflow not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse(
+            'An active execution already exists, or the idempotency key conflicts with another request.',
+            'ACTIVE_EXECUTION_EXISTS',
+          ),
+          ...protectedResponses,
+          ...errorResponses,
+        },
+      },
+    },
+    '/executions/{executionId}': {
+      get: {
+        tags: ['Executions'],
+        summary: 'Get one execution by execution ID',
+        description: 'Requires executions:read. Cross-tenant IDs return 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Execution details without workflow config secrets.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Execution' } },
+          }),
+          404: errorResponse('Execution not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/executions/{executionId}/nodes': {
+      get: {
+        tags: ['Executions'],
+        summary: 'Get node-level execution details',
+        description: 'Requires executions:read. Includes completed, failed, running, pending, and skipped nodes.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Node execution records for the verified tenant.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/NodeExecution' } },
+            },
+          }),
+          404: errorResponse('Execution not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/executions/{executionId}/history': {
+      get: {
+        tags: ['Executions'],
+        summary: 'Get execution state transition history',
+        description: 'Requires executions:read. Events are ordered from oldest to newest.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Execution state history for the verified tenant.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/ExecutionEvent' } },
+            },
+          }),
+          404: errorResponse('Execution not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/executions/{executionId}/saga': {
+      get: {
+        tags: ['Executions'],
+        summary: 'Get Saga status, forward steps, and compensation steps',
+        description:
+          'Requires executions:read. Shows forward task steps, compensation progress and attempts, failure reason, and compensation summary. Cross-tenant IDs return 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Saga orchestration state for the verified tenant.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Saga' } },
+          }),
+          404: errorResponse('Execution or Saga not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/executions/{executionId}/cancel': {
+      post: {
+        tags: ['Executions'],
+        summary: 'Cancel an execution when cancellation is safe',
+        description:
+          'Requires executions:write. Cancellation is allowed only from PENDING or WAITING. Other states return 409 INVALID_STATE_TRANSITION. Running work cannot be cancelled by this synchronous API phase.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Execution cancelled.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Execution' } },
+          }),
+          404: errorResponse('Execution not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse(
+            'The execution state does not allow cancellation.',
+            'INVALID_STATE_TRANSITION',
+          ),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -515,7 +734,14 @@ export const openApiDocument = {
             type: 'array',
             items: {
               type: 'string',
-              enum: ['workflows:read', 'workflows:write', 'keys:read', 'keys:write'],
+              enum: [
+                'workflows:read',
+                'workflows:write',
+                'keys:read',
+                'keys:write',
+                'executions:read',
+                'executions:write',
+              ],
             },
           },
           status: { type: 'string', enum: ['active', 'expired', 'revoked'] },
@@ -549,10 +775,17 @@ export const openApiDocument = {
           scopes: {
             type: 'array',
             minItems: 1,
-            maxItems: 4,
+            maxItems: 6,
             items: {
               type: 'string',
-              enum: ['workflows:read', 'workflows:write', 'keys:read', 'keys:write'],
+              enum: [
+                'workflows:read',
+                'workflows:write',
+                'keys:read',
+                'keys:write',
+                'executions:read',
+                'executions:write',
+              ],
             },
           },
           expiresAt: { type: 'string', format: 'date-time', nullable: true },
@@ -565,6 +798,183 @@ export const openApiDocument = {
           expiresAt: { type: 'string', format: 'date-time', nullable: true },
         },
         additionalProperties: false,
+      },
+      Execution: {
+        type: 'object',
+        properties: {
+          executionId: { type: 'string' },
+          workflowId: { type: 'string' },
+          workflowRevision: { type: 'integer', minimum: 0 },
+          workflowVersion: { type: 'string', example: 'draft:1' },
+          workflowSnapshotHash: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: [
+              'PENDING',
+              'RUNNING',
+              'WAITING',
+              'COMPLETED',
+              'FAILED',
+              'COMPENSATING',
+              'COMPENSATED',
+              'CANCELLED',
+            ],
+          },
+          currentNodeId: { type: 'string', nullable: true },
+          idempotencyKey: { type: 'string', nullable: true },
+          input: { type: 'object', nullable: true, additionalProperties: true },
+          output: { type: 'object', nullable: true, additionalProperties: true },
+          error: { type: 'object', nullable: true, additionalProperties: true },
+          progress: {
+            type: 'object',
+            properties: {
+              totalNodes: { type: 'integer' },
+              completedNodes: { type: 'integer' },
+              skippedNodes: { type: 'integer' },
+              failedNodes: { type: 'integer' },
+              percent: { type: 'integer', minimum: 0, maximum: 100 },
+            },
+          },
+          retry: {
+            type: 'object',
+            properties: { totalRetries: { type: 'integer', minimum: 0 } },
+          },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      StartExecutionRequest: {
+        type: 'object',
+        required: ['workflowId'],
+        properties: {
+          workflowId: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' },
+          idempotencyKey: {
+            type: 'string',
+            minLength: 8,
+            maxLength: 128,
+            pattern: '^[A-Za-z0-9._:-]+$',
+          },
+          input: {
+            type: 'object',
+            description: 'Small JSON input metadata, at most 8192 bytes. Never used for tenant selection.',
+            additionalProperties: true,
+          },
+        },
+        additionalProperties: false,
+      },
+      NodeExecution: {
+        type: 'object',
+        properties: {
+          executionId: { type: 'string' },
+          workflowId: { type: 'string' },
+          nodeId: { type: 'string' },
+          nodeType: { type: 'string', enum: ['trigger', 'task', 'condition', 'end'] },
+          action: { type: 'string', nullable: true },
+          label: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED'],
+          },
+          output: { type: 'object', nullable: true, additionalProperties: true },
+          error: { type: 'object', nullable: true, additionalProperties: true },
+          retryCount: { type: 'integer', minimum: 0 },
+          skipReason: { type: 'string', nullable: true },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      ExecutionEvent: {
+        type: 'object',
+        properties: {
+          eventType: { type: 'string', example: 'STATE_TRANSITION' },
+          fromState: { type: 'string', nullable: true },
+          toState: { type: 'string' },
+          nodeId: { type: 'string', nullable: true },
+          reason: { type: 'string', nullable: true },
+          metadata: { type: 'object', additionalProperties: true },
+          createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      SagaCompensation: {
+        type: 'object',
+        properties: {
+          handler: { type: 'string', nullable: true },
+          status: {
+            type: 'string',
+            enum: ['NOT_REQUIRED', 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED'],
+          },
+          attempts: { type: 'integer', minimum: 0 },
+          attemptHistory: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                attempt: { type: 'integer', minimum: 1 },
+                status: { type: 'string', enum: ['SUCCEEDED', 'FAILED'] },
+                startedAt: { type: 'string', format: 'date-time' },
+                completedAt: { type: 'string', format: 'date-time' },
+                durationMs: { type: 'number', minimum: 0 },
+                error: { type: 'object', nullable: true, additionalProperties: true },
+              },
+            },
+          },
+          lastError: { type: 'object', nullable: true, additionalProperties: true },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          compensatedAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      SagaStep: {
+        type: 'object',
+        properties: {
+          stepId: { type: 'string' },
+          action: { type: 'string' },
+          label: { type: 'string' },
+          status: { type: 'string', enum: ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'] },
+          compensatable: { type: 'boolean' },
+          forwardResult: { type: 'object', nullable: true, additionalProperties: true },
+          retryCount: { type: 'integer', minimum: 0 },
+          error: { type: 'object', nullable: true, additionalProperties: true },
+          compensation: { $ref: '#/components/schemas/SagaCompensation' },
+          startedAt: { type: 'string', format: 'date-time', nullable: true },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      Saga: {
+        type: 'object',
+        properties: {
+          sagaId: { type: 'string' },
+          executionId: { type: 'string' },
+          workflowId: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: [
+              'RUNNING',
+              'COMPLETED',
+              'FAILED',
+              'COMPENSATING',
+              'COMPENSATED',
+              'PARTIALLY_COMPENSATED',
+              'CANCELLED',
+            ],
+          },
+          failureReason: { type: 'object', nullable: true, additionalProperties: true },
+          compensationSummary: {
+            type: 'object',
+            properties: {
+              requiredSteps: { type: 'integer' },
+              completedSteps: { type: 'integer' },
+              failedSteps: { type: 'integer' },
+              pendingSteps: { type: 'integer' },
+            },
+          },
+          steps: { type: 'array', items: { $ref: '#/components/schemas/SagaStep' } },
+          startedAt: { type: 'string', format: 'date-time' },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
       },
     },
     responses: {

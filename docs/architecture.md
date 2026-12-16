@@ -2,8 +2,11 @@
 
 **Status:** Approved and final for Project 1 (December 15, 2026). The Week 1
 database foundation, visual workflow canvas, and secure tenant API middleware
-are implemented. Workflow publishing, immutable versions, and Week 2 execution
-are not implemented. This document is the authority for implementation.
+are implemented. Week 2 Tasks 1 and 2 (state-machine execution and Saga
+compensation) extend the same architecture and are implemented. Workflow
+publishing, immutable versions, Week 2 Task 3 Change Streams, workers, and
+Week 3/4 features are not implemented. This document remains the authority for
+implementation decisions; see the Week 2 implementation note at the end.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB
 Atlas M0 and Render Free. It is not a guaranteed always-on production service.
@@ -40,9 +43,10 @@ The rate-limit counters are kept in the API process memory. This is a single
 instance design, not a horizontally scaled service.
 
 The `identity`, `tenants`, and `workflows` modules own their routes, validation,
-services, and data access. The `executions` module is reserved for a later
-milestone and contains no code now. A future execution layer must follow the
-same tenant-isolation rules, but it is not part of Project 1.
+services, and data access. The `executions` module implements Week 2 Tasks 1
+and 2 under the same tenant-isolation rules and approved single-instance,
+zero-cost architecture. Change Streams and distributed workers remain outside
+this implementation.
 
 Each backend module should follow this shape when it is built:
 
@@ -82,9 +86,10 @@ rules, so those rules are mandatory below.
 | `workflows` | Workflow metadata and the editable draft | Yes | `tenantId`, `slug`, `name`, `draft`, `draftRevision`, `nextVersion`, `latestVersion`, `createdAt`, `updatedAt` |
 | `workflowversions` | Published, immutable workflow snapshots | Yes | `tenantId`, `workflowId`, `version`, graph snapshot, `createdByKeyId`, `createdAt` |
 
-Future collections such as `runs` and `saga_steps` are reserved for a later
-milestone and are not created in Week 1. Every future tenant-owned collection
-must also have `tenantId` and indexes that start with it.
+Week 2 Tasks 1 and 2 add tenant-owned collections `workflowexecutions`,
+`nodeexecutions`, `executionevents`, and `sagas`. Every tenant-owned collection
+has `tenantId` and indexes that start with it. Future collections must follow
+the same rule.
 
 ### Required indexes
 
@@ -484,11 +489,13 @@ structure-readiness checks, and editor tests.
 - **The free instance is not always on.** Render sleeps after idle time and can
   restart the service. In-memory counters and any in-process timers are lost on
   restart. Do not store durable state in process memory.
-- **Future execution layer:** saga execution, workers, retries, and scheduled
-  jobs are not part of Project 1. Render Free has no free background workers or
-  cron jobs. A future design must store durable run state in MongoDB with
-  `tenantId`, and it must be approved separately. No paid queue, Redis, or
-  worker is approved.
+- **Week 2 execution layer (Tasks 1 and 2):** state-machine execution, bounded
+  HTTP retries/timeouts, Saga compensation, and startup recovery run in the
+  single Express instance and store durable state in MongoDB with `tenantId`.
+  Change Streams, distributed workers, queues, and scheduled jobs are not
+  implemented. Render Free has no free background workers or cron jobs. Any
+  such addition needs separate approval. No paid queue, Redis, or worker is
+  approved.
 - **Human login is outside Project 1.** Tenant identity comes from verified API
   keys only. If user login, roles, or a public admin interface are added later,
   they need a separate design. No paid identity provider is approved.
@@ -635,6 +642,32 @@ its checks. Do not start Week 2 execution work.
    deployment without adding paid services.
 
 Week 1 implementation through the secure tenant API middleware, workflow
-canvas, and hardening sprint is complete. Publishing, immutable
-`workflowversions`, and deployment preparation remain planned. The execution
-and saga engine remain not implemented.
+canvas, and hardening sprint is complete. Week 2 Tasks 1 and 2 add state-machine
+execution and Saga compensation while preserving every decision in this
+document. Publishing, immutable `workflowversions`, Week 2 Task 3 Change
+Streams, distributed workers, and deployment automation remain unimplemented.
+
+## 12. Week 2 Tasks 1 and 2 implementation note
+
+- Execution, node, state transition, and Saga data live in one shared
+  `workflow_engine` database. Tenant-owned documents carry immutable
+  `tenantId`, and every tenant-owned index begins with `tenantId`.
+- Tenant identity still comes only from a verified API key. New scopes are
+  `executions:read` and `executions:write`; existing default key scopes stay
+  unchanged.
+- Executions use an immutable snapshot of the current validated saved draft,
+  because publishing and `workflowversions` are not implemented. They record a
+  `draft:<draftRevision>` reference and snapshot hash instead of pretending to
+  be a published version.
+- The state machine rejects invalid transitions and uses atomic MongoDB updates
+  filtered by `tenantId`, `executionId`, and current status. State transitions
+  are recorded in `executionevents`.
+- HTTP tasks and compensation use explicit validated configuration and
+  idempotency keys. Response bodies and headers are never persisted or logged.
+- Saga compensation is best-effort business rollback in reverse completion
+  order, not a distributed transaction. There is no exactly-once claim.
+- MongoDB Change Streams (Week 2 Task 3), distributed workers, queues, and paid
+  services are not implemented. No Redis is added.
+
+Week 2 Tasks 1 and 2 stop here. Do not start Week 2 Task 3 or later work without
+review and approval.
