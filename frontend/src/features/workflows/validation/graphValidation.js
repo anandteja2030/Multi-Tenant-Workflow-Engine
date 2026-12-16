@@ -331,6 +331,7 @@ export function validateWorkflowGraph(nodes, edges, limits = GRAPH_LIMITS) {
   }
 
   const conditionBranchUsage = new Map();
+  const seenConnections = new Map();
 
   for (const edge of safeEdges) {
     const sourceNode = nodeById.get(edge.source);
@@ -358,6 +359,19 @@ export function validateWorkflowGraph(nodes, edges, limits = GRAPH_LIMITS) {
         nodeIds: [edge.source],
         edgeIds: [edge.id],
       });
+    }
+
+    const connectionKey = `${edge.source}|${edge.target}|${sourceHandle ?? ''}|${targetHandle ?? ''}`;
+    const existingConnection = seenConnections.get(connectionKey);
+    if (existingConnection) {
+      issues.push({
+        code: 'DUPLICATE_EDGE',
+        message: `Edge "${edge.id}" duplicates the connection from "${edge.source}" to "${edge.target}".`,
+        nodeIds: [edge.source, edge.target],
+        edgeIds: [existingConnection.id, edge.id],
+      });
+    } else {
+      seenConnections.set(connectionKey, edge);
     }
 
     if (targetHandle !== null) {
@@ -518,6 +532,22 @@ export function canConnect({
     };
   }
 
+  const duplicateConnection = safeEdges.some(
+    (edge) =>
+      edge.source === source &&
+      edge.target === target &&
+      (edge.sourceHandle ?? null) === safeSourceHandle &&
+      (edge.targetHandle ?? null) === safeTargetHandle,
+  );
+
+  if (duplicateConnection) {
+    return {
+      valid: false,
+      code: 'DUPLICATE_EDGE',
+      message: 'This connection already exists.',
+    };
+  }
+
   if (safeEdges.length + 1 > limits.maxEdges) {
     return {
       valid: false,
@@ -544,6 +574,191 @@ export function canConnect({
   }
 
   return { valid: true };
+}
+
+const STRUCTURE_NODE_CHECKS = Object.freeze({
+  trigger: (data) => TRIGGER_EVENTS.includes(data.triggerType) && readString(data.label).trim().length > 0,
+  task: (data) => TASK_ACTIONS.includes(data.action) && readString(data.label).trim().length > 0,
+  condition: (data) => readString(data.expression).trim().length > 0 && readString(data.label).trim().length > 0,
+  end: (data) => readString(data.label).trim().length > 0,
+});
+
+/**
+ * Publish-readiness checks from the architecture. Draft saves may be incomplete,
+ * so these checks describe workflow entry and termination structure without
+ * blocking a valid draft save.
+ */
+export function validateWorkflowStructure(nodes, edges) {
+  const safeNodes = Array.isArray(nodes) ? nodes : [];
+  const safeEdges = Array.isArray(edges) ? edges : [];
+  const issues = [];
+  const nodeIds = new Set(safeNodes.map((node) => node.id));
+  const outgoing = new Map(safeNodes.map((node) => [node.id, []]));
+  const incoming = new Map(safeNodes.map((node) => [node.id, []]));
+
+  for (const edge of safeEdges) {
+    if (nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
+      outgoing.get(edge.source).push(edge);
+      incoming.get(edge.target).push(edge);
+    }
+  }
+
+  for (const node of safeNodes) {
+    if (!NODE_TYPES.includes(node.type)) {
+      issues.push({
+        code: 'UNSUPPORTED_NODE_TYPE',
+        message: `Node "${node.id}" has unsupported type "${String(node.type)}".`,
+        nodeIds: [node.id],
+        edgeIds: [],
+      });
+      continue;
+    }
+
+    const data = node.data && typeof node.data === 'object' ? node.data : {};
+    if (!STRUCTURE_NODE_CHECKS[node.type](data)) {
+      issues.push({
+        code: 'INVALID_NODE_CONFIGURATION',
+        message: `Node "${node.id}" needs a complete configuration before publishing.`,
+        nodeIds: [node.id],
+        edgeIds: [],
+      });
+    }
+  }
+
+  const triggers = safeNodes.filter((node) => node.type === 'trigger');
+  const ends = safeNodes.filter((node) => node.type === 'end');
+
+  if (triggers.length !== 1) {
+    issues.push({
+      code: 'INVALID_TRIGGER_COUNT',
+      message: 'A publishable workflow must have exactly one trigger node.',
+      nodeIds: triggers.map((node) => node.id),
+      edgeIds: [],
+    });
+  }
+
+  if (ends.length === 0) {
+    issues.push({
+      code: 'END_NODE_REQUIRED',
+      message: 'A publishable workflow must have at least one end node.',
+      nodeIds: [],
+      edgeIds: [],
+    });
+  }
+
+  for (const node of safeNodes) {
+    if (!NODE_TYPES.includes(node.type)) continue;
+    const inEdges = incoming.get(node.id) ?? [];
+    const outEdges = outgoing.get(node.id) ?? [];
+
+    if (node.type === 'trigger') {
+      if (inEdges.length > 0) {
+        issues.push({
+          code: 'TRIGGER_HAS_INCOMING',
+          message: `Trigger node "${node.id}" cannot have incoming connections.`,
+          nodeIds: [node.id],
+          edgeIds: inEdges.map((edge) => edge.id),
+        });
+      }
+      if (outEdges.length !== 1) {
+        issues.push({
+          code: 'INVALID_OUTGOING_COUNT',
+          message: `Trigger node "${node.id}" must have exactly one outgoing connection.`,
+          nodeIds: [node.id],
+          edgeIds: outEdges.map((edge) => edge.id),
+        });
+      }
+      continue;
+    }
+
+    if (node.type === 'task') {
+      if (inEdges.length === 0) {
+        issues.push({
+          code: 'MISSING_INCOMING',
+          message: `Task node "${node.id}" needs at least one incoming connection.`,
+          nodeIds: [node.id],
+          edgeIds: [],
+        });
+      }
+      if (outEdges.length !== 1) {
+        issues.push({
+          code: 'INVALID_OUTGOING_COUNT',
+          message: `Task node "${node.id}" must have exactly one outgoing connection.`,
+          nodeIds: [node.id],
+          edgeIds: outEdges.map((edge) => edge.id),
+        });
+      }
+      continue;
+    }
+
+    if (node.type === 'condition') {
+      if (inEdges.length === 0) {
+        issues.push({
+          code: 'MISSING_INCOMING',
+          message: `Condition node "${node.id}" needs at least one incoming connection.`,
+          nodeIds: [node.id],
+          edgeIds: [],
+        });
+      }
+      for (const branch of CONDITION_HANDLES) {
+        const branchEdges = outEdges.filter((edge) => (edge.sourceHandle ?? null) === branch);
+        if (branchEdges.length !== 1) {
+          issues.push({
+            code: 'INCOMPLETE_CONDITION_BRANCH',
+            message: `Condition node "${node.id}" must have exactly one "${branch}" branch.`,
+            nodeIds: [node.id],
+            edgeIds: branchEdges.map((edge) => edge.id),
+          });
+        }
+      }
+      continue;
+    }
+
+    if (node.type === 'end') {
+      if (inEdges.length === 0) {
+        issues.push({
+          code: 'MISSING_INCOMING',
+          message: `End node "${node.id}" needs at least one incoming connection.`,
+          nodeIds: [node.id],
+          edgeIds: [],
+        });
+      }
+      if (outEdges.length > 0) {
+        issues.push({
+          code: 'END_HAS_OUTGOING',
+          message: `End node "${node.id}" cannot have outgoing connections.`,
+          nodeIds: [node.id],
+          edgeIds: outEdges.map((edge) => edge.id),
+        });
+      }
+    }
+  }
+
+  if (triggers.length === 1) {
+    const reachable = new Set([triggers[0].id]);
+    const queue = [triggers[0].id];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      for (const edge of outgoing.get(current) ?? []) {
+        if (!reachable.has(edge.target)) {
+          reachable.add(edge.target);
+          queue.push(edge.target);
+        }
+      }
+    }
+    for (const node of safeNodes) {
+      if (!reachable.has(node.id)) {
+        issues.push({
+          code: 'UNREACHABLE_NODE',
+          message: `Node "${node.id}" is not reachable from the trigger.`,
+          nodeIds: [node.id],
+          edgeIds: [],
+        });
+      }
+    }
+  }
+
+  return { valid: issues.length === 0, issues };
 }
 
 function normalizeNodeDataForType(type, data) {

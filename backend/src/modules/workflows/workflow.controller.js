@@ -19,8 +19,11 @@ export function createWorkflowController({ getService }) {
 
   return Object.freeze({
     async list(request, response) {
-      const workflows = await getService().listWorkflows(request.tenantContext, request.query);
-      response.status(200).json({ data: workflows.map(serializeWorkflow) });
+      const result = await getService().listWorkflowsPage(request.tenantContext, request.query);
+      response.status(200).json({
+        data: result.workflows.map(serializeWorkflow),
+        pagination: result.pagination,
+      });
     },
 
     async create(request, response) {

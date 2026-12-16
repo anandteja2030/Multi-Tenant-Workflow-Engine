@@ -132,6 +132,15 @@ export function createApiKeyRepository(models) {
       }, 'API key');
     },
 
+    async countByTenant(context) {
+      const tenantId = requireTenantContext(context);
+
+      return runDatabaseOperation(
+        () => ApiKey.countDocuments({ tenantId }).exec(),
+        'API key',
+      );
+    },
+
     async revokeByKeyId(context, keyId, revokedAt) {
       const tenantId = requireTenantContext(context);
       const normalized = normalizeKeyId(keyId);

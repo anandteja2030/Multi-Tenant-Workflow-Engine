@@ -950,3 +950,236 @@
     transform: none;
   }
 }
+
+/* Week 1 hardening: editor tools, API key control, empty and loading states */
+
+.button--small {
+  padding: 6px 10px;
+  font-size: 0.76rem;
+}
+
+.editor-toolbar__row--tools {
+  align-items: flex-start;
+  gap: 10px 18px;
+}
+
+.editor-toolbar__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.editor-toolbar__status--dirty {
+  color: #8a4b12;
+  background: #fff1df;
+  font-weight: 600;
+}
+
+.editor-toolbar__shortcuts {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.api-key-control {
+  margin-left: auto;
+  min-width: min(100%, 280px);
+  max-width: 420px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.75);
+}
+
+.api-key-control__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.api-key-control__badge {
+  color: #8a4b12;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.api-key-control__badge.is-connected {
+  color: var(--forest);
+}
+
+.api-key-control__form {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.api-key-control__form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.api-key-control__form input:focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 1px;
+  border-color: var(--forest);
+}
+
+.api-key-control__hint {
+  margin: 6px 0 0;
+  color: var(--ink-muted);
+  font-size: 0.68rem;
+  line-height: 1.4;
+}
+
+.editor-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: rgba(251, 250, 246, 0.78);
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-weight: 600;
+  backdrop-filter: blur(2px);
+}
+
+.wf-empty-state {
+  width: min(420px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: 1px dashed var(--line-strong, #b8c1ba);
+  border-radius: 14px;
+  background: rgba(251, 250, 246, 0.94);
+  box-shadow: 0 6px 20px rgba(19, 36, 29, 0.08);
+  text-align: left;
+}
+
+.wf-empty-state h3 {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 500;
+}
+
+.wf-empty-state p {
+  margin: 0 0 8px;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.wf-empty-state__hint {
+  margin-bottom: 0;
+  font-size: 0.74rem;
+}
+
+.config-edge-details {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.config-edge-details div {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.config-edge-details dt {
+  color: var(--ink-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.config-edge-details dd {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.validation-item__refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.validation-node-link {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--forest);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.validation-node-link:hover {
+  border-color: var(--forest);
+}
+
+.validation-structure {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.validation-structure__ok,
+.validation-structure__note {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.validation-structure__ok {
+  color: var(--forest);
+}
+
+.validation-structure__note {
+  color: #8a4b12;
+  margin-bottom: 6px;
+}
+
+.validation-item--info {
+  border-left-color: #c58a3a;
+}
+
+@media (max-width: 900px) {
+  .api-key-control {
+    margin-left: 0;
+    max-width: none;
+    width: 100%;
+  }
+}
+
+@media (max-width: 620px) {
+  .editor-toolbar__tools {
+    width: 100%;
+  }
+
+  .editor-toolbar__tools .button {
+    flex: 1 1 calc(50% - 6px);
+  }
+
+  .api-key-control__form {
+    flex-wrap: wrap;
+  }
+
+  .api-key-control__form input {
+    flex-basis: 100%;
+  }
+}

@@ -26,12 +26,71 @@ function Field({ label, htmlFor, error, hint, children }) {
 
 export default function ConfigPanel() {
   const nodes = useWorkflowStore((state) => state.nodes);
+  const edges = useWorkflowStore((state) => state.edges);
   const selectedNodeId = useWorkflowStore((state) => state.selectedNodeId);
+  const selectedEdgeId = useWorkflowStore((state) => state.selectedEdgeId);
   const issues = useWorkflowStore((state) => state.issues);
   const updateNodeData = useWorkflowStore((state) => state.updateNodeData);
   const deleteNode = useWorkflowStore((state) => state.deleteNode);
+  const deleteEdge = useWorkflowStore((state) => state.deleteEdge);
+  const clearSelection = useWorkflowStore((state) => state.clearSelection);
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId);
+  const selectedEdge = edges.find((edge) => edge.id === selectedEdgeId);
+
+  if (!selectedNode && selectedEdge) {
+    const source = nodes.find((node) => node.id === selectedEdge.source);
+    const target = nodes.find((node) => node.id === selectedEdge.target);
+    const branch = selectedEdge.data?.branch ?? selectedEdge.sourceHandle ?? null;
+
+    return (
+      <div className="config-panel">
+        <div className="config-panel__heading">
+          <p className="panel-kicker">Edge configuration</p>
+          <h2>Selected connection</h2>
+          <p className="config-node-id">ID: {selectedEdge.id}</p>
+        </div>
+
+        <dl className="config-edge-details">
+          <div>
+            <dt>From</dt>
+            <dd>
+              {source?.data?.label ?? selectedEdge.source} ({String(selectedEdge.source)})
+            </dd>
+          </div>
+          <div>
+            <dt>To</dt>
+            <dd>
+              {target?.data?.label ?? selectedEdge.target} ({String(selectedEdge.target)})
+            </dd>
+          </div>
+          <div>
+            <dt>Branch</dt>
+            <dd>{branch ? (branch === 'true' ? 'True (green)' : 'False (red)') : 'Default'}</dd>
+          </div>
+        </dl>
+
+        <button
+          type="button"
+          className="button button--danger-ghost"
+          onClick={() => {
+            if (window.confirm('Delete this connection? You can undo this action.')) {
+              deleteEdge(selectedEdge.id);
+            }
+          }}
+        >
+          Delete edge
+        </button>
+        <button
+          type="button"
+          className="button button--secondary button--small"
+          onClick={() => clearSelection()}
+        >
+          Clear selection
+        </button>
+      </div>
+    );
+  }
 
   if (!selectedNode) {
     return (
@@ -46,7 +105,8 @@ export default function ConfigPanel() {
           <li>Trigger nodes start the workflow and have no input handle.</li>
           <li>Condition nodes have two outputs: True and False.</li>
           <li>End nodes stop the workflow and have no output handle.</li>
-          <li>Use Backspace or Delete to remove a selected node or edge.</li>
+          <li>Use Delete or Backspace to remove a selected node or edge.</li>
+          <li>Use Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to redo.</li>
         </ul>
       </div>
     );
@@ -214,7 +274,11 @@ export default function ConfigPanel() {
       <button
         type="button"
         className="button button--danger-ghost"
-        onClick={() => deleteNode(selectedNode.id)}
+        onClick={() => {
+          if (window.confirm('Delete this node and its connections? You can undo this action.')) {
+            deleteNode(selectedNode.id);
+          }
+        }}
       >
         Delete node
       </button>

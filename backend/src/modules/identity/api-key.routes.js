@@ -16,6 +16,7 @@ export function createApiKeyRouter({ controller }) {
   router.get('/', requireScope('keys:read'), controller.list);
   router.post('/', requireScope('keys:write'), controller.create);
   router.get('/:keyId', requireScope('keys:read'), controller.get);
+  router.post('/:keyId/rotate', requireScope('keys:write'), controller.rotate);
   router.post('/:keyId/revoke', requireScope('keys:write'), controller.revoke);
 
   return router;

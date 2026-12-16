@@ -15,12 +15,16 @@ export default function WorkflowEditorPage() {
   const { workflowId } = useParams();
   const loadWorkflow = useWorkflowStore((state) => state.loadWorkflow);
   const setMessage = useWorkflowStore((state) => state.setMessage);
+  const setLoading = useWorkflowStore((state) => state.setLoading);
   const currentWorkflowId = useWorkflowStore((state) => state.workflowId);
+  const isLoading = useWorkflowStore((state) => state.isLoading);
+  const isDirty = useWorkflowStore((state) => state.isDirty);
 
   useEffect(() => {
     if (!workflowId || workflowId === currentWorkflowId) return undefined;
 
     let cancelled = false;
+    setLoading(true);
 
     workflowApi
       .getWorkflow(workflowId)
@@ -29,6 +33,7 @@ export default function WorkflowEditorPage() {
       })
       .catch((error) => {
         if (!cancelled) {
+          setLoading(false);
           setMessage('error', `Could not load workflow: ${getApiErrorMessage(error)}`);
         }
       });
@@ -36,7 +41,83 @@ export default function WorkflowEditorPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowId, currentWorkflowId, loadWorkflow, setMessage]);
+  }, [workflowId, currentWorkflowId, loadWorkflow, setMessage, setLoading]);
+
+  useEffect(() => {
+    if (!isDirty) return undefined;
+
+    const handleBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      const target = event.target;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const state = useWorkflowStore.getState();
+      const modifier = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+
+      if (modifier && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) state.redo();
+        else state.undo();
+        return;
+      }
+
+      if (modifier && key === 'y') {
+        event.preventDefault();
+        state.redo();
+        return;
+      }
+
+      if (modifier && key === 's') {
+        event.preventDefault();
+        state.saveDraft();
+        return;
+      }
+
+      if (modifier && (event.key === 'Enter' || key === 'enter')) {
+        event.preventDefault();
+        state.validate();
+        return;
+      }
+
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        const hasSelection =
+          state.nodes.some((node) => node.selected || node.id === state.selectedNodeId) ||
+          state.edges.some((edge) => edge.selected || edge.id === state.selectedEdgeId);
+        if (hasSelection) {
+          event.preventDefault();
+          if (window.confirm('Delete the selected nodes and edges? You can undo this action.')) {
+            state.deleteSelection();
+          }
+        }
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        state.clearSelection();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   return (
     <ReactFlowProvider>
@@ -50,6 +131,11 @@ export default function WorkflowEditorPage() {
           <section className="editor-center" aria-label="Workflow canvas">
             <div className="editor-canvas">
               <WorkflowCanvas />
+              {isLoading ? (
+                <div className="editor-loading" role="status" aria-live="polite">
+                  Loading workflow…
+                </div>
+              ) : null}
             </div>
             <ValidationPanel />
           </section>

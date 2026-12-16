@@ -1,0 +1,598 @@
+const errorResponse = (description, code) => ({
+  description,
+  content: {
+    'application/json': {
+      schema: { $ref: '#/components/schemas/ErrorResponse' },
+      example: {
+        error: {
+          code,
+          message: description,
+        },
+      },
+    },
+  },
+});
+
+const listQueryParameters = [
+  {
+    name: 'limit',
+    in: 'query',
+    schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+    description: 'Maximum number of records to return.',
+  },
+  {
+    name: 'skip',
+    in: 'query',
+    schema: { type: 'integer', minimum: 0, default: 0 },
+    description: 'Number of records to skip for pagination.',
+  },
+];
+
+const jsonBody = (schema) => ({
+  required: true,
+  content: {
+    'application/json': {
+      schema,
+    },
+  },
+});
+
+const jsonResponse = (description, schema, example) => ({
+  description,
+  content: {
+    'application/json': {
+      schema,
+      ...(example === undefined ? {} : { example }),
+    },
+  },
+});
+
+const protectedResponses = {
+  401: { $ref: '#/components/responses/Unauthenticated' },
+  403: { $ref: '#/components/responses/Forbidden' },
+  429: { $ref: '#/components/responses/RateLimited' },
+};
+
+const errorResponses = {
+  400: errorResponse('Malformed JSON request body.', 'INVALID_REQUEST'),
+  413: errorResponse('Request body exceeds the 256 KB limit.', 'PAYLOAD_TOO_LARGE'),
+  422: {
+    description: 'Request validation failed. Error details identify the field or graph issue.',
+    content: {
+      'application/json': {
+        schema: { $ref: '#/components/schemas/ErrorResponse' },
+      },
+    },
+  },
+};
+
+export const openApiDocument = {
+  openapi: '3.0.3',
+  info: {
+    title: 'Multi-Tenant Workflow Engine API',
+    version: '0.1.0',
+    description:
+      'Week 1 API for the multi-tenant workflow platform. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
+  },
+  servers: [{ url: '/api/v1', description: 'Same-origin API base path' }],
+  tags: [
+    { name: 'Health', description: 'Liveness and readiness checks' },
+    { name: 'Workflows', description: 'Tenant-scoped workflow drafts' },
+    { name: 'API keys', description: 'Tenant-scoped API key lifecycle' },
+  ],
+  paths: {
+    '/health': {
+      get: {
+        tags: ['Health'],
+        summary: 'Liveness check',
+        description: 'Shallow process check. Does not query MongoDB.',
+        responses: {
+          200: jsonResponse('API process is alive.', {
+            type: 'object',
+            properties: {
+              status: { type: 'string', example: 'ok' },
+              service: { type: 'string' },
+              timestamp: { type: 'string', format: 'date-time' },
+            },
+          }),
+        },
+      },
+    },
+    '/ready': {
+      get: {
+        tags: ['Health'],
+        summary: 'Readiness check',
+        description: 'Pings MongoDB. Returns 503 until the shared database is ready.',
+        responses: {
+          200: jsonResponse('API and MongoDB are ready.', {
+            type: 'object',
+            properties: {
+              status: { type: 'string', example: 'ready' },
+              service: { type: 'string' },
+              database: { type: 'string', example: 'connected' },
+              timestamp: { type: 'string', format: 'date-time' },
+            },
+          }),
+          503: jsonResponse('MongoDB is disconnected or unavailable.', {
+            type: 'object',
+            properties: {
+              status: { type: 'string', example: 'not_ready' },
+              service: { type: 'string' },
+              database: { type: 'string' },
+              timestamp: { type: 'string', format: 'date-time' },
+            },
+          }),
+        },
+      },
+    },
+    '/workflows': {
+      get: {
+        tags: ['Workflows'],
+        summary: 'List workflows for the verified tenant',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          ...listQueryParameters,
+          {
+            name: 'sort',
+            in: 'query',
+            schema: {
+              type: 'string',
+              enum: ['name', '-name', 'createdAt', '-createdAt', 'updatedAt', '-updatedAt'],
+              default: '-updatedAt',
+            },
+          },
+          {
+            name: 'q',
+            in: 'query',
+            description: 'Case-insensitive text filter on workflow name and slug.',
+            schema: { type: 'string', minLength: 1, maxLength: 80 },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Tenant workflow page.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/Workflow' } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+      post: {
+        tags: ['Workflows'],
+        summary: 'Create a workflow with an optional validated draft',
+        security: [{ bearerAuth: [] }],
+        requestBody: jsonBody({ $ref: '#/components/schemas/CreateWorkflowRequest' }),
+        responses: {
+          201: jsonResponse('Workflow created with draftRevision 0.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Workflow' } },
+          }),
+          ...protectedResponses,
+          ...errorResponses,
+        },
+      },
+    },
+    '/workflows/{workflowId}': {
+      get: {
+        tags: ['Workflows'],
+        summary: 'Get one workflow draft for the verified tenant',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'workflowId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Workflow draft.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/Workflow' } },
+          }),
+          404: errorResponse('Workflow not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/workflows/{workflowId}/draft': {
+      put: {
+        tags: ['Workflows'],
+        summary: 'Validate and save a workflow draft with revision protection',
+        description:
+          'The draftRevision must match the stored revision. A stale revision returns 409 instead of overwriting newer work.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'workflowId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' },
+          },
+        ],
+        requestBody: jsonBody({ $ref: '#/components/schemas/SaveDraftRequest' }),
+        responses: {
+          200: jsonResponse('Draft saved and validation result.', {
+            type: 'object',
+            properties: {
+              data: { $ref: '#/components/schemas/Workflow' },
+              validation: {
+                type: 'object',
+                properties: {
+                  valid: { type: 'boolean', example: true },
+                  issues: { type: 'array', items: { $ref: '#/components/schemas/GraphIssue' } },
+                },
+              },
+            },
+          }),
+          404: errorResponse('Workflow not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse('Draft revision conflict.', 'CONFLICT'),
+          ...protectedResponses,
+          ...errorResponses,
+        },
+      },
+    },
+    '/api-keys': {
+      get: {
+        tags: ['API keys'],
+        summary: 'List API key metadata for the verified tenant',
+        security: [{ bearerAuth: [] }],
+        parameters: listQueryParameters,
+        responses: {
+          200: jsonResponse('API key metadata page. Never includes raw keys or hashes.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/ApiKey' } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+      post: {
+        tags: ['API keys'],
+        summary: 'Create an API key; raw key is shown once',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/CreateApiKeyRequest' },
+            },
+          },
+        },
+        responses: {
+          201: jsonResponse('API key created. Save apiKey now; it cannot be recovered.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/ApiKeyWithSecret' } },
+          }),
+          ...protectedResponses,
+          ...errorResponses,
+        },
+      },
+    },
+    '/api-keys/{keyId}': {
+      get: {
+        tags: ['API keys'],
+        summary: 'Identify an API key for the verified tenant',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'keyId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', pattern: '^[a-f0-9]{16,64}$' },
+          },
+        ],
+        responses: {
+          200: jsonResponse('API key metadata and status.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/ApiKey' } },
+          }),
+          404: errorResponse('API key not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/api-keys/{keyId}/rotate': {
+      post: {
+        tags: ['API keys'],
+        summary: 'Create a replacement key and revoke the old key',
+        description:
+          'Creates a new key with the same scopes, then revokes the old key immediately. The new raw key is shown once.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'keyId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', pattern: '^[a-f0-9]{16,64}$' },
+          },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/RotateApiKeyRequest' },
+            },
+          },
+        },
+        responses: {
+          201: jsonResponse('Replacement key created and old key revoked.', {
+            type: 'object',
+            properties: {
+              data: {
+                allOf: [
+                  { $ref: '#/components/schemas/ApiKeyWithSecret' },
+                  {
+                    type: 'object',
+                    properties: {
+                      replacedKey: { $ref: '#/components/schemas/ApiKey' },
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+          404: errorResponse('API key not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse('Only an active API key can be rotated.', 'CONFLICT'),
+          ...protectedResponses,
+          ...errorResponses,
+        },
+      },
+    },
+    '/api-keys/{keyId}/revoke': {
+      post: {
+        tags: ['API keys'],
+        summary: 'Revoke an API key immediately',
+        description: 'Repeat calls are idempotent and keep the first revocation time.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'keyId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', pattern: '^[a-f0-9]{16,64}$' },
+          },
+        ],
+        responses: {
+          200: jsonResponse('API key revoked.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/ApiKey' } },
+          }),
+          404: errorResponse('API key not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+  },
+  components: {
+    securitySchemes: {
+      bearerAuth: {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'wfk_<keyId>_<secret>',
+        description: 'Raw API key in Authorization: Bearer. Never send keys in a URL query.',
+      },
+    },
+    schemas: {
+      ErrorResponse: {
+        type: 'object',
+        required: ['error'],
+        properties: {
+          error: {
+            type: 'object',
+            required: ['code', 'message'],
+            properties: {
+              code: { type: 'string', example: 'VALIDATION_ERROR' },
+              message: { type: 'string' },
+              details: {
+                type: 'array',
+                items: { type: 'object', additionalProperties: true },
+              },
+            },
+          },
+        },
+      },
+      Pagination: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer' },
+          skip: { type: 'integer' },
+          total: { type: 'integer' },
+        },
+      },
+      Position: {
+        type: 'object',
+        required: ['x', 'y'],
+        properties: { x: { type: 'number' }, y: { type: 'number' } },
+        additionalProperties: false,
+      },
+      Node: {
+        type: 'object',
+        required: ['id', 'type', 'position', 'data'],
+        properties: {
+          id: { type: 'string', maxLength: 100 },
+          type: { type: 'string', enum: ['trigger', 'task', 'condition', 'end'] },
+          position: { $ref: '#/components/schemas/Position' },
+          data: {
+            type: 'object',
+            description:
+              'Typed node settings: trigger {label, triggerType, config}; task {label, action, config}; condition {label, expression}; end {label, summary}.',
+          },
+        },
+        additionalProperties: false,
+      },
+      Edge: {
+        type: 'object',
+        required: ['id', 'source', 'target'],
+        properties: {
+          id: { type: 'string', maxLength: 100 },
+          source: { type: 'string' },
+          target: { type: 'string' },
+          sourceHandle: { type: 'string', nullable: true, enum: ['true', 'false', null] },
+          targetHandle: { type: 'string', nullable: true },
+          label: { type: 'string', nullable: true, maxLength: 120 },
+        },
+        additionalProperties: false,
+      },
+      Draft: {
+        type: 'object',
+        required: ['nodes', 'edges'],
+        properties: {
+          nodes: { type: 'array', maxItems: 100, items: { $ref: '#/components/schemas/Node' } },
+          edges: { type: 'array', maxItems: 250, items: { $ref: '#/components/schemas/Edge' } },
+          viewport: {
+            type: 'object',
+            nullable: true,
+            required: ['x', 'y', 'zoom'],
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+              zoom: { type: 'number', exclusiveMinimum: 0 },
+            },
+            additionalProperties: false,
+          },
+        },
+        additionalProperties: false,
+      },
+      GraphIssue: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', example: 'CYCLE_DETECTED' },
+          message: { type: 'string' },
+          field: { type: 'string' },
+          nodeIds: { type: 'array', items: { type: 'string' } },
+          edgeIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      Workflow: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          slug: { type: 'string' },
+          draft: { $ref: '#/components/schemas/Draft' },
+          draftRevision: { type: 'integer' },
+          nextVersion: { type: 'integer' },
+          latestVersion: { type: 'integer', nullable: true },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      CreateWorkflowRequest: {
+        type: 'object',
+        required: ['name', 'slug'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 120 },
+          slug: { type: 'string', pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' },
+          draft: { $ref: '#/components/schemas/Draft' },
+        },
+        additionalProperties: false,
+      },
+      SaveDraftRequest: {
+        type: 'object',
+        required: ['draftRevision', 'draft'],
+        properties: {
+          draftRevision: { type: 'integer', minimum: 0 },
+          draft: { $ref: '#/components/schemas/Draft' },
+        },
+        additionalProperties: false,
+      },
+      ApiKey: {
+        type: 'object',
+        properties: {
+          keyId: { type: 'string' },
+          prefix: { type: 'string', example: 'wfk_ab12' },
+          scopes: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: ['workflows:read', 'workflows:write', 'keys:read', 'keys:write'],
+            },
+          },
+          status: { type: 'string', enum: ['active', 'expired', 'revoked'] },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+          revokedAt: { type: 'string', format: 'date-time', nullable: true },
+          lastUsedAt: { type: 'string', format: 'date-time', nullable: true },
+          pepperVersion: { type: 'integer' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      ApiKeyWithSecret: {
+        allOf: [
+          { $ref: '#/components/schemas/ApiKey' },
+          {
+            type: 'object',
+            required: ['apiKey'],
+            properties: {
+              apiKey: {
+                type: 'string',
+                description: 'Raw key shown once. Never stored or logged by the API.',
+                example: 'wfk_ab12cd34ef56ab78cd90ef12_<secret>',
+              },
+            },
+          },
+        ],
+      },
+      CreateApiKeyRequest: {
+        type: 'object',
+        properties: {
+          scopes: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 4,
+            items: {
+              type: 'string',
+              enum: ['workflows:read', 'workflows:write', 'keys:read', 'keys:write'],
+            },
+          },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+        additionalProperties: false,
+      },
+      RotateApiKeyRequest: {
+        type: 'object',
+        properties: {
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+        additionalProperties: false,
+      },
+    },
+    responses: {
+      Unauthenticated: errorResponse(
+        'Missing, malformed, invalid, expired, revoked, or suspended-tenant API key.',
+        'UNAUTHENTICATED',
+      ),
+      Forbidden: errorResponse(
+        'The API key lacks the required scope or conflicts with the verified tenant.',
+        'FORBIDDEN',
+      ),
+      RateLimited: {
+        description: 'IP or tenant/key rate limit exceeded. Retry-After is set in seconds.',
+        headers: {
+          'Retry-After': { schema: { type: 'integer', minimum: 1 } },
+        },
+        content: {
+          'application/json': {
+            schema: { $ref: '#/components/schemas/ErrorResponse' },
+            example: {
+              error: {
+                code: 'RATE_LIMITED',
+                message: 'Too many requests. Try again later.',
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};

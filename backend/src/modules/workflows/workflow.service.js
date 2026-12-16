@@ -39,6 +39,16 @@ export function createWorkflowService({ repository, limits = getConfiguredGraphL
     throw new TypeError('A workflow repository is required.');
   }
 
+  async function listWorkflowPage(context, query = {}) {
+    requireTenantContext(context);
+    const options = parseWithSchema(
+      listWorkflowsQuerySchema,
+      query ?? {},
+      'Workflow list query is invalid.',
+    );
+    return repository.listPage(context, options);
+  }
+
   return Object.freeze({
     async createWorkflow(context, input) {
       requireTenantContext(context);
@@ -83,15 +93,14 @@ export function createWorkflowService({ repository, limits = getConfiguredGraphL
       return workflow;
     },
 
-    async listWorkflows(context, query = {}) {
-      requireTenantContext(context);
-      const options = parseWithSchema(
-        listWorkflowsQuerySchema,
-        query ?? {},
-        'Workflow list query is invalid.',
-      );
+    async listWorkflowsPage(context, query = {}) {
+      const result = await listWorkflowPage(context, query);
+      return { workflows: result.items, pagination: result.pagination };
+    },
 
-      return repository.findMany(context, options);
+    async listWorkflows(context, query = {}) {
+      const result = await listWorkflowPage(context, query);
+      return result.items;
     },
   });
 }

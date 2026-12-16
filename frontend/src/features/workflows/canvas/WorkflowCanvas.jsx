@@ -46,6 +46,9 @@ export default function WorkflowCanvas() {
   const onConnect = useWorkflowStore((state) => state.onConnect);
   const addNode = useWorkflowStore((state) => state.addNode);
   const selectNode = useWorkflowStore((state) => state.selectNode);
+  const selectEdge = useWorkflowStore((state) => state.selectEdge);
+  const clearSelection = useWorkflowStore((state) => state.clearSelection);
+  const beginHistorySnapshot = useWorkflowStore((state) => state.beginHistorySnapshot);
   const setViewport = useWorkflowStore((state) => state.setViewport);
 
   const displayNodes = useMemo(() => {
@@ -109,9 +112,16 @@ export default function WorkflowCanvas() {
     [selectNode],
   );
 
+  const handleEdgeClick = useCallback(
+    (_event, edge) => {
+      selectEdge(edge.id);
+    },
+    [selectEdge],
+  );
+
   const handlePaneClick = useCallback(() => {
-    selectNode(null);
-  }, [selectNode]);
+    clearSelection();
+  }, [clearSelection]);
 
   const handleMoveEnd = useCallback(
     (_event, viewport) => {
@@ -119,6 +129,10 @@ export default function WorkflowCanvas() {
     },
     [setViewport],
   );
+
+  const handleNodeDragStart = useCallback(() => {
+    beginHistorySnapshot();
+  }, [beginHistorySnapshot]);
 
   return (
     <div className="workflow-canvas" onDragOver={handleDragOver} onDrop={handleDrop}>
@@ -131,13 +145,15 @@ export default function WorkflowCanvas() {
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
         onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onNodeDragStart={handleNodeDragStart}
         onPaneClick={handlePaneClick}
         onMoveEnd={handleMoveEnd}
         defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         defaultViewport={{ x: 0, y: 0, zoom: 1 }}
         minZoom={0.25}
         maxZoom={1.75}
-        deleteKeyCode={['Backspace', 'Delete']}
+        deleteKeyCode={null}
         connectionLineStyle={{ stroke: '#123d2f', strokeWidth: 2 }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#b8c1ba" />
@@ -146,6 +162,20 @@ export default function WorkflowCanvas() {
         <Panel position="top-left" className="wf-canvas-hint">
           Drag a node from the left panel onto the canvas. Connect handles to build a path.
         </Panel>
+        {nodes.length === 0 ? (
+          <Panel position="top-center" className="wf-empty-state">
+            <p className="panel-kicker">Empty workflow</p>
+            <h3>Start with a Trigger node</h3>
+            <p>
+              Drag <strong>Trigger</strong> from the left panel onto the canvas, then add tasks,
+              conditions, and an End node. You can also import a workflow JSON file.
+            </p>
+            <p className="wf-empty-state__hint">
+              Tip: a valid draft can be saved before the graph is complete. Use Validate Workflow
+              to see what is missing for a publish-ready structure.
+            </p>
+          </Panel>
+        ) : null}
       </ReactFlow>
     </div>
   );

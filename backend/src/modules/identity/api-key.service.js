@@ -13,7 +13,11 @@ import {
   verifyAgainstDummyHash,
   verifyApiKeySecret,
 } from './api-key.crypto.js';
-import { parseApiKeyInput } from './api-key.schema.js';
+import {
+  parseApiKeyInput,
+  parseApiKeyListQuery,
+  parseRotateApiKeyInput,
+} from './api-key.schema.js';
 import {
   API_KEY_USAGE_THROTTLE_MS,
   AUTH_FAILURE_MESSAGE,
@@ -204,6 +208,22 @@ export function createApiKeyService({
       return records.map(serializeApiKey);
     },
 
+    async listKeysPage(context, query = {}) {
+      requireTenantContext(context);
+      const options = parseApiKeyListQuery(query);
+      const limit = options.limit ?? 50;
+      const skip = options.skip ?? 0;
+      const [records, total] = await Promise.all([
+        repository.listByTenant(context, { limit, skip }),
+        repository.countByTenant(context),
+      ]);
+
+      return {
+        keys: records.map(serializeApiKey),
+        pagination: { limit, skip, total },
+      };
+    },
+
     async identifyKey(context, keyId) {
       requireTenantContext(context);
       const normalized = normalizeKeyId(keyId);
@@ -219,6 +239,80 @@ export function createApiKeyService({
       }
 
       return serializeApiKey(record);
+    },
+
+    async rotateKey(context, keyId, input = {}) {
+      const tenantId = requireTenantContext(context);
+      assertConfigured();
+      const data = parseRotateApiKeyInput(input);
+      const normalized = normalizeKeyId(keyId);
+
+      if (!normalized) {
+        throw new ValidationError('A valid API key ID is required.');
+      }
+
+      const existing = await repository.findByKeyIdForTenant(context, normalized);
+
+      if (!existing) {
+        throw new NotFoundError('API key not found.');
+      }
+
+      if (computeStatus(existing) !== 'active') {
+        throw new ConflictError('Only an active API key can be rotated.');
+      }
+
+      // Create the replacement first. If creation fails, the old key stays active
+      // and the caller can retry safely. Never overwrite an existing key record.
+      const scopes = [...existing.scopes];
+      const expiresAt =
+        data.expiresAt === undefined
+          ? existing.expiresAt
+          : data.expiresAt === null
+            ? null
+            : new Date(data.expiresAt);
+      const material = generateApiKeyMaterial({ pepper, pepperVersion });
+      const created = await repository.create(context, {
+        keyId: material.keyId,
+        prefix: material.prefix,
+        secretHash: material.secretHash,
+        scopes,
+        expiresAt,
+        pepperVersion: material.pepperVersion,
+      });
+
+      logger.info(
+        {
+          tenantId,
+          keyId: created.keyId,
+          prefix: created.prefix,
+          scopes,
+          expiresAt,
+          replacedKeyId: normalized,
+        },
+        'API key rotated replacement created',
+      );
+
+      const revokedAt = new Date();
+      let revoked = await repository.revokeByKeyId(context, normalized, revokedAt);
+
+      if (!revoked) {
+        const current = await repository.findByKeyIdForTenant(context, normalized);
+        if (!current) {
+          throw new NotFoundError('API key not found.');
+        }
+        revoked = current;
+      }
+
+      logger.info(
+        { tenantId, replacedKeyId: normalized, keyId: created.keyId },
+        'API key rotated',
+      );
+
+      return {
+        key: serializeApiKey(created),
+        rawKey: material.rawKey,
+        replacedKey: serializeApiKey(revoked),
+      };
     },
 
     async revokeKey(context, keyId) {

@@ -1,14 +1,47 @@
-import { Router } from 'express';
+import { isDatabaseConnected, getDatabase } from '../db/connection.js';
 
-const router = Router();
+const SERVICE_NAME = 'workflow-engine-api';
 
-// Liveness check only. Database readiness is added with tenant database support.
-router.get('/', (_request, response) => {
+export function livenessHandler(_request, response) {
   response.status(200).json({
     status: 'ok',
-    service: 'workflow-engine-api',
+    service: SERVICE_NAME,
     timestamp: new Date().toISOString(),
   });
-});
+}
 
-export default router;
+/**
+ * Readiness pings MongoDB. It returns 503 until the shared database connection
+ * is ready, so a load balancer or evaluator can tell liveness from readiness.
+ */
+export async function readinessHandler(_request, response) {
+  const timestamp = new Date().toISOString();
+
+  if (!isDatabaseConnected()) {
+    response.status(503).json({
+      status: 'not_ready',
+      service: SERVICE_NAME,
+      database: 'disconnected',
+      timestamp,
+    });
+    return;
+  }
+
+  try {
+    const { connection } = getDatabase();
+    await connection.db.admin().command({ ping: 1 });
+    response.status(200).json({
+      status: 'ready',
+      service: SERVICE_NAME,
+      database: 'connected',
+      timestamp,
+    });
+  } catch {
+    response.status(503).json({
+      status: 'not_ready',
+      service: SERVICE_NAME,
+      database: 'unavailable',
+      timestamp,
+    });
+  }
+}

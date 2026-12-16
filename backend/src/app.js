@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
-import { logger } from './config/logger.js';
+import { logger, redactSensitiveText } from './config/logger.js';
 import { getDatabase } from './db/connection.js';
 import {
   createAuthenticationMiddleware,
@@ -19,8 +22,12 @@ import { createWorkflowController } from './modules/workflows/workflow.controlle
 import { createWorkflowRepository } from './modules/workflows/workflow.repository.js';
 import { createWorkflowRouter } from './modules/workflows/workflow.routes.js';
 import { createWorkflowService } from './modules/workflows/workflow.service.js';
-import healthRouter from './routes/health.routes.js';
+import { createDocsRouter } from './routes/docs.routes.js';
+import { livenessHandler, readinessHandler } from './routes/health.routes.js';
 import { AppError } from './shared/errors/index.js';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const frontendDistPath = resolve(currentDir, '../../frontend/dist');
 
 export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
   const app = express();
@@ -32,14 +39,63 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
   app.use((request, response, next) => {
     request.id = randomUUID();
     response.setHeader('X-Request-Id', request.id);
+
+    const startedAt = process.hrtime.bigint();
+    // Capture the path before router matching. Split off the query string so
+    // query values never reach the logs.
+    const logPath = (request.originalUrl ?? request.path ?? '').split('?')[0];
+    response.on('finish', () => {
+      // Log request metadata only. Never log authorization headers, query
+      // strings, raw keys, or request/response bodies.
+      logger.info(
+        {
+          requestId: request.id,
+          tenantId: request.auth?.tenantId,
+          keyId: request.auth?.keyId,
+          method: request.method,
+          path: logPath,
+          status: response.statusCode,
+          durationMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
+        },
+        'HTTP request completed',
+      );
+    });
+
     next();
   });
 
-  app.use(helmet());
-  app.use(cors({ origin: env.CLIENT_ORIGIN }));
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          // Inline script is needed only for the public Swagger UI page.
+          scriptSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+          imgSrc: ["'self'", 'data:', 'https://cdn.jsdelivr.net'],
+          fontSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+    }),
+  );
+  app.use(
+    cors({
+      origin: env.CLIENT_ORIGIN,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Authorization', 'Content-Type'],
+      maxAge: 600,
+    }),
+  );
   app.use(express.json({ limit: '256kb' }));
 
-  app.use('/api/v1/health', healthRouter);
+  // Health, readiness, and API documentation are public and not rate-limited.
+  app.get('/api/v1/health', livenessHandler);
+  app.get('/api/v1/ready', readinessHandler);
+  app.use('/api/v1', createDocsRouter());
 
   // IP rate limit before authentication on all other API routes.
   const rateLimiters = createRateLimiters(rateLimitConfig);
@@ -87,6 +143,16 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
     createApiKeyRouter({ controller: identityController }),
   );
 
+  // Serve the built React client from the same Express instance when present.
+  // API routes never fall back to HTML.
+  const indexHtmlPath = resolve(frontendDistPath, 'index.html');
+  if (existsSync(indexHtmlPath)) {
+    app.use(express.static(frontendDistPath, { index: false }));
+    app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => {
+      response.sendFile(indexHtmlPath);
+    });
+  }
+
   app.use((_request, response) => {
     response.status(404).json({
       error: {
@@ -99,24 +165,29 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
   // Express identifies error handlers by their four parameters.
   app.use((error, request, response, _next) => {
     const isTypedError = error instanceof AppError;
-    const status =
-      Number.isInteger(error.status) && error.status >= 400 && error.status <= 599
-        ? error.status
-        : 500;
+    const isBodyParseError = error?.type === 'entity.parse.failed';
+    const isPayloadTooLarge = error?.type === 'entity.too.large';
+    const status = isBodyParseError
+      ? 400
+      : isPayloadTooLarge
+        ? 413
+        : Number.isInteger(error.status) && error.status >= 400 && error.status <= 599
+          ? error.status
+          : 500;
 
     if (status >= 500) {
       // Log safe request context only. Never log headers, raw API keys, or
-      // full request payloads.
+      // full request payloads. Redact secrets from error text as a second guard.
       logger.error(
         {
           requestId: request.id,
           tenantId: request.auth?.tenantId,
           keyId: request.auth?.keyId,
           method: request.method,
-          path: request.path,
+          path: (request.originalUrl ?? request.path ?? '').split('?')[0],
           status,
           errorName: error?.name,
-          errorMessage: error?.message,
+          errorMessage: redactSensitiveText(error?.message),
         },
         'Unhandled request error',
       );
@@ -124,23 +195,29 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
 
     const exposeMessage = status < 500 || env.NODE_ENV !== 'production';
     let code;
+    let message;
 
     if (isTypedError) {
       code = error.code;
-    } else if (error?.type === 'entity.too.large') {
+      message = error.message;
+    } else if (isPayloadTooLarge) {
       code = 'PAYLOAD_TOO_LARGE';
+      message = 'The request body is too large.';
+    } else if (isBodyParseError) {
+      code = 'INVALID_REQUEST';
+      message = 'Malformed JSON request body.';
     } else if (status === 400) {
       code = 'INVALID_REQUEST';
+      message = exposeMessage ? redactSensitiveText(error.message) : 'The request is invalid.';
     } else if (status >= 500) {
       code = 'INTERNAL_SERVER_ERROR';
+      message = exposeMessage ? redactSensitiveText(error.message) : 'An unexpected error occurred.';
     } else {
       code = 'REQUEST_ERROR';
+      message = exposeMessage ? error.message : 'The request failed.';
     }
 
-    const payload = {
-      code,
-      message: exposeMessage ? error.message : 'An unexpected error occurred.',
-    };
+    const payload = { code, message };
 
     if (isTypedError && error.details.length > 0) {
       payload.details = error.details;

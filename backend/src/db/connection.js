@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
-import { logger } from '../config/logger.js';
+import { logger, redactSensitiveText } from '../config/logger.js';
 import {
   DatabaseConfigurationError,
   DatabaseConnectionError,
@@ -11,6 +11,7 @@ import { createModels } from './models.js';
 const DB_NAME_PATTERN = /^[A-Za-z0-9_-]{1,63}$/;
 const MONGO_URI_PATTERN = /^mongodb(?:\+srv)?:\/\//;
 const CONNECTED_STATE = 1;
+const DEFAULT_SERVER_SELECTION_TIMEOUT_MS = 10_000;
 
 let database = null;
 let connecting = null;
@@ -18,6 +19,8 @@ let connecting = null;
 function resolveMongoConfig(options = {}) {
   const uri = options.uri ?? env.MONGODB_URI;
   const dbName = options.dbName ?? env.MONGODB_DB_NAME;
+  const serverSelectionTimeoutMS =
+    options.serverSelectionTimeoutMS ?? DEFAULT_SERVER_SELECTION_TIMEOUT_MS;
 
   if (typeof uri !== 'string' || uri.trim() === '') {
     throw new DatabaseConfigurationError('MONGODB_URI is required to connect to MongoDB.');
@@ -33,7 +36,15 @@ function resolveMongoConfig(options = {}) {
     throw new DatabaseConfigurationError('MONGODB_DB_NAME is invalid.');
   }
 
-  return { uri: uri.trim(), dbName: dbName.trim() };
+  if (
+    !Number.isInteger(serverSelectionTimeoutMS) ||
+    serverSelectionTimeoutMS < 100 ||
+    serverSelectionTimeoutMS > 60_000
+  ) {
+    throw new DatabaseConfigurationError('serverSelectionTimeoutMS is invalid.');
+  }
+
+  return { uri: uri.trim(), dbName: dbName.trim(), serverSelectionTimeoutMS };
 }
 
 /**
@@ -45,27 +56,36 @@ function resolveMongoConfig(options = {}) {
  */
 export async function connectDatabase(options = {}) {
   if (database) {
-    return database;
+    if (database.connection.readyState === CONNECTED_STATE) {
+      return database;
+    }
+    // A previous connection was lost. Drop the stale handle and reconnect.
+    const stale = database;
+    database = null;
+    await stale.connection.close().catch(() => {});
   }
 
   if (connecting) {
     return connecting;
   }
 
-  const { uri, dbName } = resolveMongoConfig(options);
+  const { uri, dbName, serverSelectionTimeoutMS } = resolveMongoConfig(options);
 
   connecting = (async () => {
     const connection = mongoose.createConnection(uri, {
       dbName,
       maxPoolSize: 10,
-      serverSelectionTimeoutMS: 10_000,
+      serverSelectionTimeoutMS,
       bufferCommands: false,
     });
 
     connection.on('error', (error) => {
       // Log only safe fields. Never log the connection string.
       logger.error(
-        { errorName: error.name, errorMessage: error.message },
+        {
+          errorName: error.name,
+          errorMessage: redactSensitiveText(error.message),
+        },
         'MongoDB connection error',
       );
     });

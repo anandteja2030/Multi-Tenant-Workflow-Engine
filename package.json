@@ -13,8 +13,10 @@
     "dev:frontend": "npm run dev --workspace frontend",
     "build": "npm run build --workspace frontend",
     "start": "npm run start --workspace backend",
-    "test": "npm run test --workspace backend",
-    "check": "npm run check --workspace backend && npm run build --workspace frontend"
+    "test": "npm run test --workspace backend && npm run test --workspace frontend",
+    "test:coverage": "npm run test:coverage --workspace backend",
+    "check": "npm run check --workspace backend && npm run build --workspace frontend",
+    "openapi": "npm run openapi --workspace backend"
   },
   "devDependencies": {
     "concurrently": "^10.1.0"

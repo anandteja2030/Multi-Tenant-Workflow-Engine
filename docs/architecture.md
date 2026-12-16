@@ -1,7 +1,9 @@
 # Final Architecture
 
-**Status:** Approved and final for Project 1 (December 15, 2026). No Week 1
-feature is implemented yet. This document is the authority for implementation.
+**Status:** Approved and final for Project 1 (December 15, 2026). The Week 1
+database foundation, visual workflow canvas, and secure tenant API middleware
+are implemented. Workflow publishing, immutable versions, and Week 2 execution
+are not implemented. This document is the authority for implementation.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB
 Atlas M0 and Render Free. It is not a guaranteed always-on production service.
@@ -123,7 +125,10 @@ Tenant deletion, export, or cross-tenant reporting is not part of Week 1. If
 one is added later, it must be a privileged operation with its own audit and
 tests. It must not weaken the normal request path.
 
-### Tenant provisioning (Week 1, not yet built)
+### Tenant provisioning (Week 1, implemented as an internal script)
+
+Implemented by `backend/scripts/provision-tenant.js`. It is not a public
+endpoint.
 
 1. An internal admin action validates the tenant name and slug. The unique slug
    index rejects duplicates.
@@ -426,8 +431,9 @@ new architecture decision. Cycle checks on the main graph must not be disabled.
   key may be held in memory only. Do not save raw keys in `localStorage` or
   `sessionStorage`.
 
-No canvas code exists yet. Week 1 will add it with validation unit tests and
-browser interaction checks.
+The canvas is implemented under `frontend/src/features/workflows`. The Week 1
+hardening sprint added undo and redo, auto-layout, JSON import and export,
+structure-readiness checks, and editor tests.
 
 ## 6. Error handling and validation
 
@@ -445,8 +451,8 @@ browser interaction checks.
   second response after an error.
 - 5xx errors are logged with request context. Secrets, raw keys, and full
   payloads are not logged.
-- `GET /api/v1/health` is a shallow liveness check. A separate readiness check
-  will ping MongoDB after the database connection is added.
+- `GET /api/v1/health` is a shallow liveness check. `GET /api/v1/ready` pings
+  MongoDB and returns HTTP 503 until the database connection is ready.
 
 ## 7. Security boundaries
 
@@ -500,7 +506,8 @@ browser interaction checks.
 | Canvas | React Flow MIT core | Attribution stays visible; no Pro plan |
 | Local development | Node.js, Vite, local MongoDB or a dev database | All tools are free |
 
-Planned public-demo startup shape, not yet implemented:
+Public-demo startup shape (static file serving is implemented in the Week 1
+hardening sprint; Render deployment steps remain manual):
 
 - Render builds the frontend and installs workspace dependencies. It starts the
   API with `node backend/src/server.js` and passes `PORT` to the process.
@@ -627,5 +634,7 @@ its checks. Do not start Week 2 execution work.
    version publishing. Then prepare the single-service zero-cost Render
    deployment without adding paid services.
 
-Task 1 is the next implementation step. The execution and saga engine remain
-not implemented.
+Week 1 implementation through the secure tenant API middleware, workflow
+canvas, and hardening sprint is complete. Publishing, immutable
+`workflowversions`, and deployment preparation remain planned. The execution
+and saga engine remain not implemented.

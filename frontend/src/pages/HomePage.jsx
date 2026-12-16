@@ -5,22 +5,22 @@ const weekOneItems = [
     number: '01',
     title: 'Tenant isolation',
     description:
-      'A control database keeps tenant records. Each tenant gets a separate database for workflows and runs.',
-    state: 'Task 1 complete',
+      'One shared MongoDB database with mandatory tenantId scoping, compound indexes, and verified tenant contexts.',
+    state: 'Complete',
   },
   {
     number: '02',
     title: 'Visual workflow canvas',
     description:
-      'A React Flow canvas for building workflows, with input checks, conditional branches, and loop rejection.',
-    state: 'Task 2 complete',
+      'A React Flow canvas with four node types, undo and redo, auto-layout, JSON import and export, and graph validation.',
+    state: 'Complete',
   },
   {
     number: '03',
-    title: 'Tenant API gateway',
+    title: 'Secure tenant API',
     description:
-      'Express middleware that finds the tenant, applies rate limits, and checks hashed API keys.',
-    state: 'Planned for Week 1',
+      'Hashed API keys, Bearer authentication, scoped access, tenant spoofing protection, and in-memory IP and tenant rate limits.',
+    state: 'Complete',
   },
 ];
 
@@ -43,7 +43,7 @@ export default function HomePage() {
         </a>
         <span className="phase-pill">
           <span className="phase-dot" aria-hidden="true" />
-          Foundation build
+          Week 1 complete
         </span>
       </header>
 
@@ -58,8 +58,9 @@ export default function HomePage() {
             <span>built in clear layers.</span>
           </h1>
           <p className="hero-copy">
-            The project base is ready. The next step is the Week 1 core: tenant
-            isolation, a workflow canvas, and a tenant-aware API gateway.
+            Week 1 delivers the tenant-isolated MongoDB foundation, a visual workflow editor, and
+            a secure API gateway. Workflow execution and the saga engine are planned for later
+            weeks.
           </p>
           <div className="hero-meta" aria-label="Project status">
             <span>Project 1 · Enterprise assignment</span>
@@ -72,10 +73,10 @@ export default function HomePage() {
         <section className="week-one" aria-labelledby="week-one-heading">
           <div className="section-heading">
             <div>
-              <p className="section-kicker">Next milestone</p>
-              <h2 id="week-one-heading">Week 1 scope</h2>
+              <p className="section-kicker">Week 1 delivered</p>
+              <h2 id="week-one-heading">Foundation scope</h2>
             </div>
-            <p className="section-note">Not started. Waiting for approval.</p>
+            <p className="section-note">All three tasks complete. Week 2 not started.</p>
           </div>
 
           <div className="card-grid">
@@ -109,7 +110,7 @@ export default function HomePage() {
 
       <footer className="site-footer">
         <span>Workflow Engine · v0.1.0</span>
-        <span>Base scaffold only · No workflow execution yet</span>
+        <span>Week 1 complete · Workflow execution is not implemented yet</span>
       </footer>
     </div>
   );

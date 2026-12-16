@@ -25,8 +25,21 @@ export const createApiKeyInputSchema = z
   })
   .strict();
 
-export function parseApiKeyInput(input) {
-  const result = createApiKeyInputSchema.safeParse(input ?? {});
+export const rotateApiKeyInputSchema = z
+  .object({
+    expiresAt: expiresAtSchema.nullable().optional(),
+  })
+  .strict();
+
+export const listApiKeysQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    skip: z.coerce.number().int().min(0).optional(),
+  })
+  .strict();
+
+function parseOrThrow(schema, input, message) {
+  const result = schema.safeParse(input);
 
   if (result.success) {
     return result.data;
@@ -37,5 +50,25 @@ export function parseApiKeyInput(input) {
     message: issue.message,
   }));
 
-  throw new ValidationError('API key request validation failed.', details);
+  throw new ValidationError(message, details);
+}
+
+export function parseApiKeyInput(input) {
+  return parseOrThrow(createApiKeyInputSchema, input ?? {}, 'API key request validation failed.');
+}
+
+export function parseRotateApiKeyInput(input) {
+  return parseOrThrow(
+    rotateApiKeyInputSchema,
+    input ?? {},
+    'API key request validation failed.',
+  );
+}
+
+export function parseApiKeyListQuery(input) {
+  return parseOrThrow(
+    listApiKeysQuerySchema,
+    input ?? {},
+    'API key list query is invalid.',
+  );
 }

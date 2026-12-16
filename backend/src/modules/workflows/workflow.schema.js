@@ -41,7 +41,10 @@ export const listWorkflowsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).optional(),
     skip: z.coerce.number().int().min(0).optional(),
-    sort: z.string().trim().min(1).max(40).optional(),
+    sort: z
+      .enum(['name', '-name', 'createdAt', '-createdAt', 'updatedAt', '-updatedAt'])
+      .optional(),
+    q: z.string().trim().min(1).max(80).optional(),
   })
   .strict();
 

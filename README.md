@@ -1,376 +1,399 @@
 # Multi-Tenant Distributed Workflow & Saga Orchestration Engine
 
-Project 1 of the enterprise web development assignment. The target product is a
+Project 1 of the enterprise web development assignment. The product target is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 Task 3 complete.** The repository has the
-tenant-isolated MongoDB foundation, the visual DAG workflow canvas, and secure
-tenant API middleware. The API now uses cryptographically secure API keys with
-hashed storage, verified tenant context routing, scope checks, and in-memory
-rate limits. Workflow publishing and the execution engine are not implemented
-yet. Week 2 is not started.
+**Current status: Week 1 complete after the final hardening sprint.** The
+repository contains the tenant-isolated MongoDB foundation, the visual DAG
+workflow editor, and secure tenant API middleware. Workflow publishing,
+immutable versions, and the Week 2 execution and saga engine are not
+implemented.
 
-## Final architecture
+The approved architecture is in [docs/architecture.md](docs/architecture.md).
+The API specification is in [docs/openapi.json](docs/openapi.json) and is served
+at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`.
 
-The approved design is in [docs/architecture.md](docs/architecture.md). The
-short version:
+## Project overview
 
-- **One database:** one MongoDB Atlas M0 cluster and one database named
-  `workflow_engine`. There is no database per tenant.
-- **Tenant isolation:** every tenant-owned document has `tenantId`. The tenant
-  ID comes only from a verified server-side tenant context. Every scoped query
-  includes it in the filter.
-- **API keys (Week 1 Task 3):** random high-entropy keys hashed with Node.js
-  `crypto` HMAC-SHA256. Raw keys are shown once and never stored in MongoDB.
-- **Rate limits (Week 1 Task 3):** `express-rate-limit` with an in-memory store
-  for one API instance. No Redis and no paid services.
-- **Canvas (Week 1 Task 2):** free MIT React Flow core with visible
-  attribution, trigger/task/condition/end nodes, `true`/`false` branches, and
-  cycle rejection.
-- **Hosting:** one Render Free web service serving the API and the React
-  production build. Public demonstration only; no paid domain or upgrade.
+Week 1 delivers three working layers:
 
-### Database model
+1. **Tenant-isolated data layer:** one shared MongoDB database
+   (`workflow_engine`) with mandatory `tenantId` scoping, compound indexes, a
+   WeakSet-backed verified tenant context, and tenant-scoped repositories.
+2. **Visual workflow editor:** React Flow canvas with Trigger, Task, Condition,
+   and End nodes, true/false branches, undo and redo, keyboard shortcuts,
+   auto-layout, JSON import and export, unsaved-change warnings, validation
+   feedback, and tenant-scoped revision-aware draft saving.
+3. **Secure Express API:** API-key generation and HMAC-SHA256 hashing, one-time
+   raw key display, rotation, revocation, expiry, scopes, verified tenant
+   context middleware, rejection of `X-Tenant-Id` and client `tenantId`
+   spoofing, IP and tenant rate limits, Helmet headers, safe CORS, request IDs,
+   redacted logs, and OpenAPI documentation.
+
+Implemented and planned work are listed in separate sections below.
+
+## Technology stack
+
+| Layer | Tools | Cost |
+| --- | --- | --- |
+| Client | React 19, Vite 8, React Router, Zustand, Axios | Free, open source |
+| Canvas | `@xyflow/react` (React Flow MIT core), custom nodes and edges | Free, attribution kept visible |
+| API | Node.js 22 or newer, Express 5, Zod 4, Helmet, CORS, Pino | Free, open source |
+| API protection | Node.js `crypto`, `express-rate-limit` in-memory store | Free, no Redis |
+| Database | MongoDB Atlas M0, Mongoose | Free tier |
+| Testing | Node.js built-in test runner, `mongodb-memory-server`, built-in coverage | Free |
+| CI | GitHub Actions free runners | Free |
+| Hosting target | Render Free single web service, free `onrender.com` HTTPS | Free, sleeps when idle |
+
+No paid service, paid package, Redis, queue, or infrastructure is used.
+
+## System architecture
+
+```mermaid
+flowchart LR
+    B[React + React Flow client in memory API key] -->|HTTPS + Authorization: Bearer| API[One Express 5 API instance]
+    API -->|serves API, docs, and built React files| B
+    API -->|Mongoose tenant-scoped queries| DB[(MongoDB Atlas M0 workflow_engine)]
+    API -.->|planned, not implemented| E[Week 2 execution and saga layer]
+```
+
+- One Express instance serves `/api/v1` routes, OpenAPI docs, and the built
+  React files from `frontend/dist` when present.
+- One MongoDB connection points at one shared database, `workflow_engine`.
+- In-memory rate-limit counters live in the single API process.
+- The API and database are the only running services.
+
+## MongoDB tenant isolation
+
+### One shared database
+
+The database name is `workflow_engine`. Collections:
 
 ```text
 workflow_engine
-├── tenants                  # global control records (no tenantId)
-├── workflows                # tenant-owned; tenantId is required and immutable
-├── apikeys                  # tenant-owned API-key records (hash only)
-└── workflowversions         # reserved for a later Week 1 task
+├── tenants          # global control records (no tenantId)
+├── workflows        # tenant-owned drafts and metadata
+└── apikeys          # tenant-owned API-key records (HMAC hash only)
 ```
 
-Workflow indexes:
+`workflowversions` is planned for a later Week 1 task and is not implemented.
+No database is created per tenant.
 
-- `{ tenantId: 1, slug: 1 }`, unique
-- `{ tenantId: 1, updatedAt: -1 }`
+### Required indexes
 
-API key indexes:
+| Collection | Index | Rule |
+| --- | --- | --- |
+| `tenants` | `{ slug: 1 }` | Unique |
+| `apikeys` | `{ keyId: 1 }` | Unique; global lookup before tenant is known |
+| `apikeys` | `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped key listing |
+| `workflows` | `{ tenantId: 1, slug: 1 }` | Unique inside one tenant |
+| `workflows` | `{ tenantId: 1, updatedAt: -1 }` | Tenant-scoped listing |
 
-- `{ keyId: 1 }`, unique (global lookup before the tenant is known)
-- `{ tenantId: 1, createdAt: -1 }` (tenant-scoped key listing)
-
-Tenant index:
-
-- `{ slug: 1 }`, unique
-
-## Repository structure
-
-```text
-.
-├── backend/
-│   ├── src/
-│   │   ├── config/
-│   │   │   ├── env.js                   # environment validation
-│   │   │   └── logger.js
-│   │   ├── db/
-│   │   │   ├── connection.js            # one Mongoose connection to workflow_engine
-│   │   │   ├── models.js                # models bound to that connection
-│   │   │   ├── repository-utils.js      # field, ID, and error helpers
-│   │   │   ├── tenant-context.js        # verified tenant context boundary
-│   │   │   └── tenant-scoped-repository.js
-│   │   ├── middleware/
-│   │   │   ├── auth.middleware.js        # bearer auth, tenant guard, scopes
-│   │   │   └── rate-limit.middleware.js  # IP and tenant in-memory limits
-│   │   ├── modules/
-│   │   │   ├── identity/
-│   │   │   │   ├── api-key.controller.js
-│   │   │   │   ├── api-key.crypto.js
-│   │   │   │   ├── api-key.model.js
-│   │   │   │   ├── api-key.repository.js
-│   │   │   │   ├── api-key.routes.js
-│   │   │   │   ├── api-key.schema.js
-│   │   │   │   ├── api-key.service.js
-│   │   │   │   └── identity.constants.js
-│   │   │   ├── tenants/
-│   │   │   │   ├── tenant.model.js
-│   │   │   │   └── tenant.repository.js
-│   │   │   ├── workflows/
-│   │   │   │   ├── graph.constants.js
-│   │   │   │   ├── graph-validation.js
-│   │   │   │   ├── workflow.controller.js
-│   │   │   │   ├── workflow.model.js
-│   │   │   │   ├── workflow.repository.js
-│   │   │   │   ├── workflow.routes.js
-│   │   │   │   ├── workflow.schema.js
-│   │   │   │   └── workflow.service.js
-│   │   │   └── executions/              # reserved; engine not started
-│   │   ├── routes/
-│   │   │   └── health.routes.js         # GET /api/v1/health
-│   │   ├── shared/
-│   │   │   ├── errors/index.js          # typed application errors
-│   │   │   └── validation/              # reserved
-│   │   ├── app.js                       # Express app
-│   │   └── server.js                    # connects database, starts API, shuts down
-│   ├── scripts/
-│   │   └── provision-tenant.js          # internal tenant and key setup
-│   ├── tests/
-│   │   ├── integration/api-key-auth.test.js
-│   │   ├── integration/tenant-isolation.test.js
-│   │   ├── integration/workflow-draft.test.js
-│   │   ├── unit/api-key-crypto.test.js
-│   │   ├── unit/database-foundation.test.js
-│   │   └── unit/workflow-graph-validation.test.js
-│   ├── .env.example
-│   └── package.json
-├── frontend/
-│   ├── src/
-│   │   ├── features/workflows/
-│   │   │   ├── canvas/                  # editor, palette, config, store, toolbar
-│   │   │   ├── edges/                   # custom edge with true/false labels
-│   │   │   ├── nodes/                   # trigger, task, condition, end nodes
-│   │   │   └── validation/              # pure graph checks
-│   │   ├── pages/WorkflowEditorPage.jsx
-│   │   ├── services/                    # Axios API client and workflow API
-│   │   └── styles/workflow-editor.css
-│   └── package.json
-├── docs/architecture.md                 # approved final architecture
-├── package.json                         # npm workspaces and root scripts
-└── README.md
-```
-
-## Week 1 Task 1 database foundation
-
-### Connection
-
-`backend/src/db/connection.js` opens one Mongoose connection. It reads
-`MONGODB_URI` and `MONGODB_DB_NAME` from the environment. `MONGODB_DB_NAME`
-defaults to `workflow_engine`.
-
-- `connectDatabase()` connects, compiles the models on that connection, and
-  builds their indexes.
-- The connection pool is capped at 10 connections to stay well below the Atlas
-  M0 limit.
-- `getDatabase()` throws if the database is not connected.
-- The API server connects before it starts listening and closes the connection
-  during shutdown.
-- Connection strings and credentials are never logged.
+All workflow indexes begin with `tenantId`. Tenant-owned queries include the
+verified `tenantId` in every filter, count, update, and delete.
 
 ### Verified tenant context
 
-`createVerifiedTenantContext(tenantId)` is the only way to create a trusted
-tenant context. It validates the tenant ID and returns a frozen object. The
-context is registered in a private `WeakSet`.
+`createVerifiedTenantContext(tenantId)` validates the ID and returns a frozen
+context registered in a private `WeakSet`. Only contexts created by that
+factory pass `requireTenantContext(context)`. Plain objects such as
+`{ tenantId: "..." }` are rejected with `MissingTenantContextError` before any
+database call.
 
-`requireTenantContext(context)` accepts only contexts created by that factory.
-Missing values, `null`, plain objects such as `{ tenantId: "..." }`, and
-ordinary objects copied from a request are rejected with
-`MissingTenantContextError` before any database operation runs.
+The authentication middleware calls the factory only after the Bearer API key
+hash is verified and the owning tenant is active. Controllers and services
+never build a tenant context from a header, query string, or body.
 
-The API-key authentication middleware in Task 3 calls the factory only after
-the key hash is verified and the owning tenant is active. Routes and
-controllers never build a context from a header, query string, or body field;
-the verified context is the only value the workflow services accept.
+### Repository and input rules
 
-### Tenant-scoped repository
+- `createTenantScopedRepository()` requires the verified context as the first
+  argument on every method.
+- New documents always take `tenantId` from the verified context. A conflicting
+  client `tenantId` returns HTTP 403 `TENANT_ISOLATION_VIOLATION`.
+- `tenantId` is immutable in Mongoose and is never a writable field.
+- Reads, updates, deletes, and draft saves for another tenant return `null` or
+  404 and do not reveal whether the record exists.
+- Invalid MongoDB identifiers return HTTP 422 validation errors safely.
+- Workflow list queries support safe `limit`, `skip`, `sort`, and `q` text
+  filtering. `q` is escaped before regex matching. Unknown query fields return
+  HTTP 422.
+- `GET /api/v1/workflows` returns `{ data, pagination: { limit, skip, total } }`.
+- Connection configuration is validated before startup. Failed connections are
+  wrapped in `DatabaseConnectionError`, lost connections can reconnect, and
+  `disconnectDatabase()` is safe to call repeatedly. The server handles
+  `SIGINT` and `SIGTERM` with a 10-second shutdown guard.
 
-`createTenantScopedRepository()` provides reusable methods for tenant-owned
-collections:
+## API-key authentication
 
-- `create(context, data)`
-- `findById(context, id)`
-- `findMany(context, options)`
-- `updateById(context, id, updates)`
-- `deleteById(context, id)`
-
-Each method requires the verified context as its first argument. The context
-tenant ID is always added to the Mongo filter. A missing tenant ID in a filter
-is not possible through this API.
-
-Additional rules:
-
-- A new document always gets its `tenantId` from the verified context.
-- A supplied `tenantId` that does not match the context throws
-  `TenantIsolationError`.
-- `tenantId` is not a writable field in create or update allowlists.
-- The workflow schema also marks `tenantId` as immutable.
-- `findMany` accepts only safe pagination and sort options. It does not accept
-  a raw Mongo filter.
-- Reads, updates, and deletes for another tenant return `null` and do not
-  reveal whether the record exists.
-- List page size is capped at 100.
-
-### Tenant and workflow models
-
-The `Tenant` model stores `name`, a unique lowercase `slug`, and `status`
-(`active` or `suspended`). Timestamps are automatic. The schema validates name
-length, slug format, and status values. Duplicate slugs become
-`ConflictError`.
-
-The `Workflow` model stores:
-
-- `tenantId` — required, indexed through compound indexes, immutable
-- `name`, `slug` — validated; slug is unique inside one tenant
-- `draft` — nodes, edges, and viewport, with empty defaults
-- `draftRevision` — starts at 0
-- `nextVersion` — starts at 0
-- `latestVersion` — `null` until a version is published
-- `createdAt`, `updatedAt`
-
-`createWorkflowRepository(models)` allows create fields `name`, `slug`, and an
-initial `draft`. Generic updates allow only `name` and `slug`. Revision-aware
-draft saves, full graph validation, and publishing are added in a later Week 1
-task and are not implemented here.
-
-### Errors
-
-Typed errors live in `backend/src/shared/errors/index.js`. Mongo validation,
-cast, and duplicate-key errors are converted to application errors by the
-repository helpers.
-
-| Error | Status | Code |
-| --- | --- | --- |
-| `ValidationError` | 422 | `VALIDATION_ERROR` |
-| `UnauthorizedError` | 401 | `UNAUTHENTICATED` |
-| `ForbiddenError` | 403 | `FORBIDDEN` |
-| `NotFoundError` | 404 | `NOT_FOUND` |
-| `ConflictError` | 409 | `CONFLICT` |
-| `TenantIsolationError` | 403 | `TENANT_ISOLATION_VIOLATION` |
-| `MissingTenantContextError` | 500 | `TENANT_CONTEXT_REQUIRED` |
-| `AuthenticationConfigurationError` | 500 | `AUTH_CONFIGURATION_ERROR` |
-| `DatabaseConfigurationError` | 500 | `DATABASE_CONFIGURATION_ERROR` |
-| `DatabaseConnectionError` | 503 | `DATABASE_CONNECTION_ERROR` |
-| `DatabaseNotConnectedError` | 503 | `DATABASE_NOT_CONNECTED` |
-
-## Week 1 Task 2 visual DAG workflow canvas
-
-Open the editor at `/workflows/editor` (the home page has an
-"Open workflow editor" link). An existing draft opens at
-`/workflows/:workflowId/edit`. The editor has a left node palette, a central
-React Flow canvas, a right configuration panel, a validation panel, and
-`Validate Workflow` and `Save Draft` buttons.
-
-### Canvas features
-
-- Four custom node types: Trigger, Task, Condition, and End, built on a shared
-  node shell.
-- Drag and drop from the palette onto the canvas, or click a palette card to
-  add a node.
-- Connects through node handles. Condition nodes have two output handles:
-  `true` (green) and `false` (red). Branch edges and labels use the same
-  colors.
-- Invalid connections are rejected before they reach the graph: self-loops,
-  cycles, duplicated condition branches, wrong handles, incoming edges to a
-  trigger, outgoing edges from an end node, and the edge limit.
-- The React Flow attribution stays visible. No Pro features or paid packages
-  are used.
-- Responsive layout: three columns on desktop and stacked panels on small
-  screens.
-
-### Validation and limits
-
-The browser and the server run the same draft-save checks:
-
-- Request shape, known node types, typed node data, and required fields:
-  Trigger label and event, Task label and action, Condition label and
-  expression, End label.
-- Unique node IDs and edge IDs, existing edge endpoints, no self-loop, no
-  directed cycle of any length (depth-first search with unvisited, visiting,
-  and visited states), known branch handles, and no duplicate `true` or
-  `false` branch.
-- Limits: 100 nodes and 250 edges by default. The server limits are
-  configurable with `WORKFLOW_MAX_NODES` and `WORKFLOW_MAX_EDGES`.
-- Request bodies are capped at 256 KB. Node labels are capped at 120
-  characters and configuration strings at 1,000 characters.
-
-Cycle paths and other issues are shown in the validation panel, and cycle
-nodes and edges are highlighted on the canvas.
-
-### Draft saving
-
-The server normalizes the draft to known fields and enforces the graph checks
-before any write. A draft save uses the current `draftRevision` in its update
-filter and increments it; a stale revision returns HTTP 409 instead of
-overwriting newer work.
-
-| Route | Effect |
-| --- | --- |
-| `GET /api/v1/workflows` | List workflows for the verified tenant |
-| `POST /api/v1/workflows` | Create a workflow with an optional initial draft |
-| `GET /api/v1/workflows/:workflowId` | Read one workflow draft for the verified tenant |
-| `PUT /api/v1/workflows/:workflowId/draft` | Save a validated draft with `draftRevision` |
-
-All workflow routes read the tenant only from the verified tenant context.
-`X-Tenant-Id`, body `tenantId`, and query `tenantId` never select a tenant.
-The routes require a valid API key and the matching scope; see the next
-section.
-
-## Week 1 Task 3 secure tenant API middleware
-
-### API key management
-
-API keys use this format:
+### Format and storage
 
 ```text
 wfk_<keyId>_<secret>
 ```
 
-- The key ID is 12 random bytes as lowercase hex. It is the public lookup ID.
-- The secret is 32 random bytes (256 bits) encoded as base64url.
-- Node.js `crypto.randomBytes` generates both parts.
-- The stored hash is `HMAC-SHA256(API_KEY_PEPPER, secret)`. The pepper stays in
-the server environment and is never stored in MongoDB.
-- Verification recomputes the HMAC and compares with `crypto.timingSafeEqual`
-  on equal-length buffers.
-- The raw key is returned once in the create response. The `apikeys` collection
-  stores only `tenantId`, `keyId`, a short `prefix`, `secretHash`, `scopes`,
-  `expiresAt`, `revokedAt`, `lastUsedAt`, `pepperVersion`, and timestamps. A
-  raw key is never stored or logged. `secretHash` is hidden from normal queries.
-- A missing, malformed, expired, revoked, or suspended-tenant key returns the
-  same generic `401 UNAUTHENTICATED` response: `Authentication failed.`
+- `keyId`: 12 random bytes as 24 lowercase hex characters.
+- `secret`: 32 random bytes (256 bits) encoded as base64url.
+- Stored hash: `HMAC-SHA256(API_KEY_PEPPER, secret)`.
+- The raw key is returned once on creation and never stored or logged.
+- `secretHash` is `select: false` in Mongoose and hidden from normal queries.
+- Comparison uses `crypto.timingSafeEqual` on equal-length buffers.
+- Unknown keys run a dummy hash comparison to reduce timing differences.
+- All authentication failures return the same generic response:
+  `401 { "error": { "code": "UNAUTHENTICATED", "message": "Authentication failed." } }`.
 
-Scopes:
+The key is accepted only in `Authorization: Bearer`. It is never accepted in a
+URL query string. Missing, malformed, wrong, expired, revoked, pepper-mismatch,
+or suspended-tenant keys fail with the same generic error.
 
-- `workflows:read` — list and read workflow drafts.
-- `workflows:write` — create workflows and save drafts.
-- `keys:read` — list and identify API keys for the tenant.
-- `keys:write` — create and revoke API keys for the tenant.
-- New keys get `workflows:read` and `workflows:write` by default. The internal
-  provisioning script grants all scopes unless `--scopes` is given.
+### Scopes
 
-Key lifecycle endpoints (all require authentication and stay inside the
-verified tenant):
+| Scope | Allows |
+| --- | --- |
+| `workflows:read` | List and read workflow drafts |
+| `workflows:write` | Create workflows and save drafts |
+| `keys:read` | List and identify keys for the tenant |
+| `keys:write` | Create, rotate, and revoke keys for the tenant |
+
+New keys without an explicit scope list get `workflows:read` and
+`workflows:write`.
+
+### Key management endpoints
+
+All require authentication, a verified tenant context, and the tenant rate
+limit. Records always stay inside the verified tenant.
 
 | Route | Scope | Effect |
 | --- | --- | --- |
-| `GET /api/v1/api-keys` | `keys:read` | List key metadata and status; never shows the raw key or hash |
-| `POST /api/v1/api-keys` | `keys:write` | Create a key; returns `apiKey` once in this response only |
+| `GET /api/v1/api-keys` | `keys:read` | List key metadata and status with pagination; never returns raw keys or hashes |
+| `POST /api/v1/api-keys` | `keys:write` | Create a key; returns raw `apiKey` once in this response |
 | `GET /api/v1/api-keys/:keyId` | `keys:read` | Identify a key and show active, expired, or revoked status |
-| `POST /api/v1/api-keys/:keyId/revoke` | `keys:write` | Revoke a key immediately; repeat calls keep the first revocation time |
+| `POST /api/v1/api-keys/:keyId/rotate` | `keys:write` | Create a replacement key with the same scopes, then immediately revoke the old key |
+| `POST /api/v1/api-keys/:keyId/revoke` | `keys:write` | Revoke immediately; repeat calls keep the first `revokedAt` |
+
+Rotation creates the replacement first. If creation fails, the old key stays
+active. On success the old key is revoked in the same request. No overlap
+period is kept in Week 1; the response includes the new raw key once and the
+replaced key metadata.
+
+A raw API key is never returned by list or identify endpoints, never stored in
+MongoDB, and never written to logs. Request logs contain request ID, method,
+path without query string, status, duration, tenant ID, and key ID only.
 
 ### Provisioning the first key
 
-Tenant and key issuance are privileged operations, not open public endpoints.
-Use the internal script with `API_KEY_PEPPER` and `MONGODB_URI` set:
-
-```bash
-cd backend
-API_KEY_PEPPER="a-long-random-secret-of-at-least-32-characters" \
-MONGODB_URI="mongodb://127.0.0.1:27017" \
-node scripts/provision-tenant.js --name "Demo tenant" --slug demo-tenant
-```
-
-Or with the workspace script:
+Tenant and key issuance use an internal script, not a public endpoint:
 
 ```bash
 npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant
 ```
 
-Optional flags: `--scopes workflows:read,workflows:write` and
-`--expires-at 2027-01-01T00:00:00.000Z`. The script prints the tenant ID and key
-metadata, then prints the raw key once to stdout. Save it immediately; it
-cannot be recovered later.
+Optional flags: `--scopes workflows:read,workflows:write,keys:read,keys:write`
+and `--expires-at 2027-01-01T00:00:00.000Z`. The script prints tenant metadata
+and the raw key once to stdout. Save the raw key immediately.
 
-### Authentication and example requests
+## Rate limiting
 
-The API accepts the key only in the `Authorization: Bearer` header. It is never
-accepted in a URL query string. Use the demo key in memory only on the client;
-do not put it in `localStorage`, `sessionStorage`, or frontend env files.
+`express-rate-limit` uses its in-memory store in the single API process. No
+Redis or shared store is used. Counts reset on restart, redeploy, or Render
+Free wake-up.
+
+1. **IP limit before authentication** reduces key guessing and basic abuse.
+   It runs on `/api/v1` routes after health, readiness, and docs endpoints.
+2. **Tenant limit after authentication** is keyed by
+   `${verifiedTenantId}:${verifiedKeyId}`, never by unverified request text.
+
+Both return HTTP 429 with:
+
+```json
+{
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "Too many requests. Try again later."
+  }
+}
+```
+
+A `Retry-After` header is set in seconds. Defaults: 100 requests per IP per
+minute and 60 requests per tenant/key per minute. Limits and windows are
+configurable by environment. Set `TRUST_PROXY_HOPS=1` on Render and keep `0`
+locally and in tests.
+
+## Workflow editor
+
+Open `/workflows/editor` for a new draft or `/workflows/:workflowId/edit` to
+edit an existing draft. The editor has:
+
+- Node palette on the left, React Flow canvas in the middle, configuration panel
+  on the right, and validation panel below the canvas.
+- Four custom node types: **Trigger**, **Task**, **Condition**, and **End**,
+  built with a shared node shell.
+- True and false condition handles and edges in green and red, with visible
+  labels. React Flow attribution stays visible; no Pro features are used.
+- **In-memory API key control** in the toolbar. The key is kept only in the
+  Axios module for the current tab. It is never written to `localStorage` or
+  `sessionStorage`.
+- **Undo and redo** with up to 50 history steps.
+- **Delete selected** nodes and edges, with confirmation before destructive
+  actions.
+- **Auto layout** that places nodes in left-to-right columns.
+- **Export JSON** and **Import JSON** with complete validation. Imports reject
+  invalid JSON, wrong formats, unknown fields, invalid node data, duplicate
+  edges, cycles, and over-limit graphs. Import is undoable.
+- **Keyboard shortcuts:** `Ctrl/Cmd+Z` undo, `Ctrl/Cmd+Shift+Z` or `Ctrl+Y`
+  redo, `Ctrl/Cmd+S` save draft, `Ctrl/Cmd+Enter` validate, `Delete` or
+  `Backspace` delete selection, `Esc` clear selection. Shortcuts are ignored
+  while typing in form fields.
+- **Unsaved-change indication** in the toolbar, a warning before closing or
+  reloading the page, and a confirmation before leaving the editor through the
+  brand link.
+- Loading overlay, empty-canvas guidance, field-level errors, validation issue
+  links that select the affected node, edge selection details, and clear
+  saving, success, error, and conflict messages.
+- Responsive stacked layout on smaller screens.
+
+### Graph validation
+
+The same draft-save rules run in the browser and on the server:
+
+- Unique node IDs and edge IDs; existing source and target nodes.
+- No self-loops and no directed cycles of any length, found with depth-first
+  search using unvisited, visiting, and visited states.
+- No duplicate connections and no duplicate condition branches.
+- Condition edges must use the `true` or `false` handle; other nodes cannot use
+  branch handles; target handles are not accepted.
+- Configurable limits: 100 nodes and 250 edges by default
+  (`WORKFLOW_MAX_NODES`, `WORKFLOW_MAX_EDGES`). Request bodies are capped at
+  256 KB.
+- Required typed node settings: Trigger label and event; Task label and action;
+  Condition label and expression; End label. Labels are limited to 120
+  characters; configuration strings to 1,000 characters.
+
+**Draft checks versus publish readiness:** a valid draft may be incomplete. The
+editor also shows non-blocking structure readiness checks that match the
+architecture publish checks: exactly one Trigger, at least one End, reachability
+from the Trigger, valid incoming/outgoing counts, complete condition branches,
+and complete node settings. Publishing itself is not implemented yet.
+
+The server normalizes every draft to known fields before saving and rejects
+unknown fields. Cycle paths are highlighted on the canvas.
+
+### Draft management
+
+| Route | Effect |
+| --- | --- |
+| `GET /api/v1/workflows` | List workflows for the verified tenant with pagination, sorting, and `q` filter |
+| `POST /api/v1/workflows` | Create a workflow with an optional validated draft |
+| `GET /api/v1/workflows/:workflowId` | Read one workflow draft for the verified tenant |
+| `PUT /api/v1/workflows/:workflowId/draft` | Save a validated draft with `draftRevision` |
+
+A draft save uses the current `draftRevision` in its update filter and
+increments it. If another save changed the draft first, the server returns HTTP
+409 and does not overwrite newer work. The editor keeps local changes and shows
+a conflict message with a **Reload latest** action. The client never sends a
+tenant ID; the server uses only the verified tenant context.
+
+## Express API quality and security
+
+- Middleware order: request ID and request logging, Helmet headers, restricted
+  CORS, 256 KB JSON limit, public health/readiness/docs, IP rate limit, API-key
+  authentication, verified tenant context, spoof guard, tenant rate limit,
+  scope check, Zod validation, route handler, JSON 404, central error handler.
+- `X-Tenant-Id`, body `tenantId`, or query `tenantId` never selects a tenant. A
+  conflicting value returns HTTP 403 `TENANT_ISOLATION_VIOLATION`.
+- Success responses use `{ "data": ... }`, with `pagination` on list routes.
+  Errors use `{ "error": { "code", "message", "details"? } }`.
+- Malformed JSON returns HTTP 400 `INVALID_REQUEST`. Oversized bodies return
+  HTTP 413 `PAYLOAD_TOO_LARGE`. Server errors never expose stack traces or
+  database details in production.
+- Helmet sets safer HTTP headers, including a Content Security Policy. CORS
+  allows only `CLIENT_ORIGIN` with the required methods and headers.
+- Pino logs redact authorization headers, API keys, passwords, secrets, and
+  database URIs. Request logs never include headers, query strings, raw keys,
+  or payloads. Error text is scrubbed as a second guard.
+- `GET /api/v1/health` is a shallow liveness check that does not query MongoDB.
+- `GET /api/v1/ready` pings MongoDB and returns HTTP 200 only when the shared
+  database is connected, otherwise HTTP 503.
+
+### API documentation
+
+Interactive Swagger UI is available at `/api/v1/docs`. The OpenAPI 3.0.3
+document is available at `/api/v1/openapi.json` and is committed at
+[docs/openapi.json](docs/openapi.json). Regenerate the static file after route
+changes:
+
+```bash
+npm run openapi
+```
+
+The specification documents authentication, tenant security, API-key
+management, rotation and revocation, workflow draft creation, retrieval,
+validation, draft updates, errors, and rate limits. It documents only routes
+that exist.
+
+## Local installation and run
+
+### Requirements
+
+- Node.js 22.12 or newer
+- npm 10 or newer
+- MongoDB 8 locally, or a MongoDB Atlas M0 connection string for running the API
+- No local MongoDB is needed for automated tests
+
+### Install and configure
+
+```bash
+npm install
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env.local
+```
+
+Edit `backend/.env`:
+
+- Set `MONGODB_URI` to a local MongoDB URL or an Atlas M0 connection string.
+- Keep `MONGODB_DB_NAME=workflow_engine`.
+- Set `API_KEY_PEPPER` to at least 32 random characters. Example generator:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
+
+- Set `CLIENT_ORIGIN=http://localhost:5173` for local development. For the
+  deployed single-service setup, use the public Render URL or the same origin.
+- Set `TRUST_PROXY_HOPS=1` on Render and keep `0` locally.
+
+Never commit `backend/.env` or real credentials. The API server does not start
+without `API_KEY_PEPPER` and `MONGODB_URI`.
+
+Provision a tenant and first key:
+
+```bash
+npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant
+```
+
+Start both apps:
+
+```bash
+npm run dev
+```
+
+Open:
+
+- Client: http://localhost:5173
+- API health: http://localhost:5000/api/v1/health
+- API readiness: http://localhost:5000/api/v1/ready
+- Swagger UI: http://localhost:5000/api/v1/docs
+
+Paste the raw API key into the editor toolbar **Set API key** panel. It stays
+in memory for that tab only. To test the production single-service shape, run
+`npm run build` then `npm start`; Express serves `frontend/dist` and returns the
+React app for non-API GET routes while `/api/*` always returns JSON.
+
+### Example requests
 
 ```bash
 # List workflows for the authenticated tenant
-curl -s http://localhost:5000/api/v1/workflows \
+curl -s "http://localhost:5000/api/v1/workflows?limit=20&sort=-updatedAt&q=order" \
   -H "Authorization: Bearer $API_KEY"
 ```
 
@@ -396,7 +419,7 @@ curl -s -X POST http://localhost:5000/api/v1/workflows \
 ```
 
 ```bash
-# Save a draft with the current draftRevision
+# Save a draft with its current revision
 curl -s -X PUT http://localhost:5000/api/v1/workflows/<workflowId>/draft \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
@@ -404,223 +427,160 @@ curl -s -X PUT http://localhost:5000/api/v1/workflows/<workflowId>/draft \
 ```
 
 ```bash
-# Create a read-only key for the same tenant (requires keys:write)
+# Create a read-only key, rotate it, then revoke the replacement
 curl -s -X POST http://localhost:5000/api/v1/api-keys \
   -H "Authorization: Bearer $ADMIN_KEY" \
   -H "Content-Type: application/json" \
   -d '{"scopes": ["workflows:read"]}'
 
-# Identify and revoke a key
-curl -s http://localhost:5000/api/v1/api-keys/<keyId> \
-  -H "Authorization: Bearer $ADMIN_KEY"
-curl -s -X POST http://localhost:5000/api/v1/api-keys/<keyId>/revoke \
+curl -s -X POST http://localhost:5000/api/v1/api-keys/<keyId>/rotate \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+curl -s -X POST http://localhost:5000/api/v1/api-keys/<newKeyId>/revoke \
   -H "Authorization: Bearer $ADMIN_KEY"
 ```
 
-### Tenant context routing and security
-
-Middleware order on protected routes:
-
-```text
-request ID -> helmet, CORS, 256 KB JSON limit -> IP rate limit
--> authenticate API key -> create verified tenant context
--> reject mismatched X-Tenant-Id / body tenantId / query tenantId
--> tenant rate limit -> scope check -> route handler -> error handler
-```
-
-- The tenant ID comes only from the verified API key record. The server calls
-  `createVerifiedTenantContext(tenantId)` after verification. The resulting
-  WeakSet-registered frozen context is attached as `request.tenantContext`;
-  `request.auth` holds `{ keyId, tenantId, scopes }`.
-- `X-Tenant-Id`, body `tenantId`, and query `tenantId` never select a tenant. A
-  value that conflicts with the verified tenant is rejected with HTTP 403
-  `TENANT_ISOLATION_VIOLATION`. Strict input schemas reject extra fields such
-  as `tenantId`.
-- Error responses keep the JSON shape `{ "error": { "code", "message" } }`.
-  Server errors never expose stack traces or database details in production.
-- Logs include request ID, tenant ID, key ID, method, path, and status, but
-  never raw API keys, authorization headers, or request bodies.
+### Error responses
 
 | Status | Code | When |
 | --- | --- | --- |
+| 400 | `INVALID_REQUEST` | Malformed JSON body |
 | 401 | `UNAUTHENTICATED` | Missing, malformed, invalid, expired, revoked, or suspended-tenant key |
-| 403 | `FORBIDDEN` | Key lacks the required scope |
+| 403 | `FORBIDDEN` | Missing required scope |
 | 403 | `TENANT_ISOLATION_VIOLATION` | Supplied tenant ID conflicts with the verified tenant |
-| 404 | `NOT_FOUND` | Workflow or key does not exist for the verified tenant |
-| 409 | `CONFLICT` | Stale draft revision or duplicate record |
-| 422 | `VALIDATION_ERROR` | Invalid request body, draft graph, or key request |
-| 429 | `RATE_LIMITED` | IP or tenant rate limit exceeded; includes `Retry-After` |
+| 404 | `NOT_FOUND` | Route, workflow, or key not found for the verified tenant |
+| 409 | `CONFLICT` | Draft revision conflict, duplicate unique value, or rotating an inactive key |
+| 413 | `PAYLOAD_TOO_LARGE` | Body exceeds 256 KB |
+| 422 | `VALIDATION_ERROR` | Invalid body, query, ID, draft graph, or key request |
+| 429 | `RATE_LIMITED` | IP or tenant/key limit exceeded; includes `Retry-After` |
+| 503 | `DATABASE_NOT_CONNECTED` / readiness | Database not ready |
 
-### Rate limiting
+## Environment variables
 
-`express-rate-limit` runs with its in-memory store for one API instance. No
-Redis, shared counter store, or paid service is used. Counts reset on restart,
-redeploy, or Render Free wake-up.
-
-- **IP limit before authentication** reduces key guessing and basic abuse.
-  Responses include the request ID and limit headers.
-- **Tenant limit after authentication** is keyed by the verified tenant ID and
-  key ID (`tenantId:keyId`), never by unverified request text.
-- Exceeding either limit returns HTTP 429 with
-  `{ "error": { "code": "RATE_LIMITED", "message": "Too many requests. Try again later." } }`
-  and a `Retry-After` header in seconds.
-- Set `TRUST_PROXY_HOPS=1` on Render so the IP limiter reads the real client IP
-  through Render's single proxy hop. Keep it `0` locally and in tests.
-
-## Dependencies
-
-### Backend runtime
-
-| Package | Purpose | Status |
+| File | Variable | Use |
 | --- | --- | --- |
-| `express` | HTTP server and routing | Active |
-| `mongoose` | MongoDB connection, models, indexes | Active |
-| `zod` | Environment and request validation | Active |
-| `dotenv` | Load local environment variables | Active |
-| `pino` | JSON logs | Active |
-| `cors` | Restrict browser origin | Active in base app |
-| `helmet` | Safer HTTP headers | Active in base app |
-| `express-rate-limit` | In-memory IP and tenant rate limits | Active |
+| `backend/.env` | `NODE_ENV` | `development`, `test`, or `production` |
+| `backend/.env` | `PORT` | API port; default `5000` |
+| `backend/.env` | `CLIENT_ORIGIN` | Allowed CORS browser origin; default `http://localhost:5173` |
+| `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by the API server |
+| `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
+| `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
+| `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
+| `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required; at least 32 characters |
+| `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
+| `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP limit window in milliseconds; default `60000` |
+| `backend/.env` | `RATE_LIMIT_IP_MAX` | Max requests per IP per window; default `100` |
+| `backend/.env` | `RATE_LIMIT_TENANT_WINDOW_MS` | Tenant/key limit window in milliseconds; default `60000` |
+| `backend/.env` | `RATE_LIMIT_TENANT_MAX` | Max requests per verified tenant and key per window; default `60` |
+| `backend/.env` | `TRUST_PROXY_HOPS` | Trusted proxy hops; `0` locally/tests, `1` on Render |
+| `frontend/.env.local` | `VITE_API_BASE_URL` | API base URL; default `http://localhost:5000/api/v1` |
 
-### Backend test dependency
+Only `VITE_` values reach the browser. Never put secrets in frontend
+environment files. `API_KEY_PEPPER` belongs only in the server environment.
 
-| Package | Purpose |
-| --- | --- |
-| `mongodb-memory-server` | Starts a temporary local MongoDB process for real integration tests. It is a dev dependency only and is not used in production. |
-
-### Frontend
-
-`react`, `react-dom`, `react-router-dom`, `vite`, and
-`@vitejs/plugin-react` run the app. `@xyflow/react`, `axios`, and `zustand`
-power the workflow editor. No paid package is used.
-
-## Setup
-
-### Requirements
-
-- Node.js 22.12 or newer
-- npm 10 or newer
-- MongoDB 8 for running the API locally, or a MongoDB Atlas M0 connection string
-- No local MongoDB is needed for the automated tests
-
-### Install
+## Tests, coverage, and checks
 
 ```bash
-npm install
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env.local
+npm test              # backend integration/unit tests, then frontend editor tests
+npm run check         # backend syntax check for every JS file + frontend production build
+npm run test:coverage # backend tests with Node's built-in V8 coverage report
 ```
 
-Edit `backend/.env` and set `MONGODB_URI` and `API_KEY_PEPPER`. For Atlas M0,
-use your own cluster connection string from the Atlas dashboard. Keep the
-database name as `workflow_engine`. Generate `API_KEY_PEPPER` with at least 32
-random characters, for example:
+- Backend tests use Node's built-in test runner. Integration tests start a real
+  temporary MongoDB process with `mongodb-memory-server`; the first run may
+  download a free MongoDB test binary into the local cache.
+- Tests use the database name `workflow_engine` on the temporary server and
+  never read `MONGODB_URI`.
+- Tests cover tenant isolation, cross-tenant denial, invalid IDs, indexes,
+  connection failure handling, API-key generation, hashing, storage without raw
+  keys, authentication success and failure cases, expiry, revocation, rotation,
+  scopes, `X-Tenant-Id` spoofing, raw-key absence from logs, IP and tenant rate
+  limits, readiness, docs, security headers, pagination/filtering, the full
+  Week 1 provision-to-isolation flow, graph validation, editor undo/redo,
+  delete selection, auto-layout, import/export, structure readiness, and draft
+  revision conflicts.
+- Frontend tests run with Node's test runner against the pure validation,
+  transfer, layout, and Zustand store modules.
 
-```bash
-node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
-```
+## GitHub Actions CI
 
-Never commit `backend/.env`. The API server does not start without
-`API_KEY_PEPPER`. Then provision a tenant and first API key as shown in the
-Task 3 section.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on pushes and pull
+requests to `main`. It uses free `ubuntu-latest` runners with Node.js 22 and:
 
-Start both apps:
+1. Checks out the repository.
+2. Installs dependencies from `package-lock.json` with `npm ci`.
+3. Runs `npm test`.
+4. Runs `npm run check` (backend syntax checks and frontend production build).
 
-```bash
-npm run dev
-```
+No secrets are needed. It uses no paid services.
 
-Open:
-
-- Client: http://localhost:5173
-- API health check: http://localhost:5000/api/v1/health
-
-The API now needs a working MongoDB connection before it starts. The health
-route is still a shallow liveness check and does not query MongoDB.
-
-### Atlas M0 notes
-
-- Use the free M0 tier only.
-- Create a dedicated database user with access to `workflow_engine`. Do not use
-  an Atlas organization or project admin as the app user.
-- Restrict network access for the deployed API. Do not commit the connection
-  string or user password.
-- Keep total data and indexes under 512 MB. The free cluster has a hard limit.
-
-### Tests and checks
-
-```bash
-npm test
-npm run check
-```
-
-`npm test` runs Node's built-in test runner. Integration tests start a temporary
-local MongoDB process with `mongodb-memory-server`. The first run may download a
-MongoDB test binary of about 90 MB into the local cache. This is free and does
-not use an Atlas account or any paid service. Tests use the database name
-`workflow_engine` on that temporary server and never read `MONGODB_URI`.
-
-`npm run check` syntax-checks the backend files and builds the frontend.
-
-### Available commands
+## Available commands
 
 | Command | Effect |
 | --- | --- |
 | `npm run dev` | Start API and client with live reload |
 | `npm run dev:backend` | Start only the API |
 | `npm run dev:frontend` | Start only the client |
-| `npm test` | Run backend unit and integration tests |
-| `npm run check` | Syntax-check backend and build the client |
+| `npm test` | Run backend and frontend tests |
+| `npm run check` | Backend syntax checks + frontend production build |
 | `npm run build` | Build the client into `frontend/dist` |
 | `npm start` | Start the API without watch mode |
-| `npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant` | Create or reuse a tenant and issue one API key |
+| `npm run test:coverage` | Run backend tests with built-in coverage output |
+| `npm run openapi` | Write `docs/openapi.json` from the served spec |
+| `npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant` | Create or reuse a tenant and issue one key |
 
-### Environment variables
+## Troubleshooting
 
-| File | Variable | Use |
+- **Server exits with an environment error:** check `MONGODB_URI`, a 32+
+  character `API_KEY_PEPPER`, valid port, and `CLIENT_ORIGIN`.
+- **API returns 401 for every request:** confirm the key starts with `wfk_`,
+  has not been revoked or expired, and the tenant is active. Paste it into the
+  editor toolbar or send it as `Authorization: Bearer`.
+- **API returns 403 on workflow routes:** the key needs `workflows:read` for
+  reads or `workflows:write` for saves.
+- **Draft save returns 409:** another save changed the draft. Use **Reload
+  latest** after copying any local edits you need.
+- **429 responses:** wait for the `Retry-After` seconds. Limits reset when the
+  in-memory window ends or the process restarts.
+- **Readiness returns 503:** MongoDB is not connected or the Atlas free cluster
+  is unreachable/paused. Check `MONGODB_URI` and Atlas network access.
+- **First integration test run is slow:** `mongodb-memory-server` is downloading
+  its free local MongoDB binary.
+- **CI fails downloading MongoDB:** rerun the job; the binary download is
+  free but needs network access.
+
+## Current limitations
+
+- Workflow publishing, immutable `workflowversions`, publishing validation
+  enforcement on a separate endpoint, and deployment automation are not
+  implemented yet.
+- Week 2 is not started: no saga execution engine, no workers, no queues, no
+  retries, and no MongoDB Change Streams.
+- Rate limits are in-memory in one API process. Counts reset on restart, and
+  the service does not scale horizontally.
+- One active `API_KEY_PEPPER` version is used at a time. `pepperVersion` is
+  stored and checked, but multi-pepper rotation/migration is not implemented.
+- API-key rotation immediately revokes the replaced key; there is no timed
+  overlap window.
+- The paragraph nodes store plain-text configuration only. No user code runs,
+  and execution of HTTP/email/transform/delay actions is not implemented.
+- The frontend holds the API key in memory only. Refreshing the page clears it,
+  and there is no human login or public admin UI.
+- The Render Free deployment is a demonstration target. It is not always on,
+  sleeps after idle time, has one small instance, and offers no uptime
+  guarantee.
+- Manual `mongodump` exports are the only backup plan on the free tier.
+
+## Week-wise roadmap
+
+| Period | Scope | Status |
 | --- | --- | --- |
-| `backend/.env` | `NODE_ENV` | `development`, `test`, or `production` |
-| `backend/.env` | `PORT` | API port; default `5000` |
-| `backend/.env` | `CLIENT_ORIGIN` | Allowed browser origin for CORS |
-| `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by `connectDatabase()` |
-| `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
-| `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
-| `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
-| `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 API key hashing; required by the API server; at least 32 characters |
-| `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
-| `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP rate-limit window in milliseconds; default `60000` |
-| `backend/.env` | `RATE_LIMIT_IP_MAX` | Max requests per IP per window; default `100` |
-| `backend/.env` | `RATE_LIMIT_TENANT_WINDOW_MS` | Tenant/key rate-limit window in milliseconds; default `60000` |
-| `backend/.env` | `RATE_LIMIT_TENANT_MAX` | Max requests per verified tenant and key per window; default `60` |
-| `backend/.env` | `TRUST_PROXY_HOPS` | Number of trusted proxy hops; `0` locally/tests, `1` on Render |
-| `frontend/.env.local` | `VITE_API_BASE_URL` | API base URL used by the editor API client |
+| Week 1 | Shared MongoDB foundation, tenant isolation, visual DAG editor, API-key authentication, rate limits, hardening sprint, tests, CI, docs | **Complete** |
+| Week 1 later tasks (planned) | Publishing, immutable `workflowversions`, publish validation endpoint, Render deployment preparation | Not started |
+| Week 2+ (not started) | Saga execution engine, distributed workers, retries, durable run state, Change Streams if separately approved | Not started |
 
-Only `VITE_` variables reach the browser. Never put secrets in frontend
-environment files.
-
-## Scope boundary
-
-Implemented in Task 1: one database connection, Tenant and Workflow models,
-tenantId compound indexes, verified tenant context, reusable tenant-scoped CRUD
-helpers, error mapping, and automated tests for isolation and missing context.
-
-Implemented in Task 2: React Flow canvas with four custom node types, drag and
-drop node creation, true/false conditional branches, invalid-connection
-rejection, cycle detection, node and edge limits, node configuration checks,
-draft creation and revision-aware saving through the verified tenant context,
-and automated tests.
-
-Implemented in Task 3: secure API-key generation, HMAC-SHA256 hashing, one-time
-raw key display, key identification, listing, expiry and revocation, scoped
-verified tenant context routing from `Authorization: Bearer` keys, rejection of
-`X-Tenant-Id` and client `tenantId` spoofing, IP and tenant in-memory rate
-limits with HTTP 429, internal provisioning script, and automated tests.
-
-Not implemented yet:
-
-- Later Week 1 tasks: publishing, immutable `workflowversions`, and deployment
-  preparation.
-- Week 2 and later: saga execution, workers, retries, queues.
-- Redis, paid services, or a database per tenant.
-
-Stop after Task 3. Week 2 waits for explicit approval.
+**Stop point:** Week 1 is complete and Week 2 has not been started. Do not add
+Redis, paid services, or a database per tenant. Any Week 2 work needs explicit
+approval.
