@@ -3,6 +3,7 @@ import { createCompensationRegistry } from './compensation.registry.js';
 import { NodeExecutionError } from './execution.errors.js';
 import { evaluateCondition, parseConditionExpression } from './expression.js';
 import { performHttpRequest, parseHttpRequestConfig } from './http-task.js';
+import { createSandboxManager } from '../sandbox/sandbox.manager.js';
 import {
   assertAllowedKeys,
   isPlainObject,
@@ -44,6 +45,8 @@ export function createNodeExecutorRegistry(options = {}) {
   const compensationRegistry =
     options.compensationRegistry ??
     createCompensationRegistry({ httpDefaults, fetchImpl, sleep, now });
+  const sandboxManager =
+    options.sandboxManager ?? createSandboxManager({ config: options.sandboxConfig });
 
   function prepareNode(node) {
     if (!node || typeof node !== 'object') {
@@ -103,16 +106,28 @@ export function createNodeExecutorRegistry(options = {}) {
       });
     }
 
-    if (action === 'transform_data') {
-      assertAllowedKeys(parsedConfig, ['note', 'compensation'], 'transform_data configuration');
+    if (action === 'transform_data' || action === 'transform_script') {
+      assertAllowedKeys(
+        parsedConfig,
+        ['note', 'script', 'compensation'],
+        `${action} configuration`,
+      );
       if (
         parsedConfig.note !== undefined &&
         (typeof parsedConfig.note !== 'string' || parsedConfig.note.length > 500)
       ) {
         throw new NodeExecutionError(
           'INVALID_TASK_CONFIG',
-          'transform_data note must be a string of at most 500 characters.',
+          'transform note must be a string of at most 500 characters.',
         );
+      }
+      if (parsedConfig.script !== undefined) {
+        if (typeof parsedConfig.script !== 'string' || parsedConfig.script.trim().length === 0) {
+          throw new NodeExecutionError(
+            'INVALID_TASK_CONFIG',
+            'transform script must be a non-empty string.',
+          );
+        }
       }
       const compensation = prepareCompensation(
         parsedConfig.compensation,
@@ -122,9 +137,12 @@ export function createNodeExecutorRegistry(options = {}) {
       return Object.freeze({
         nodeId: node.id,
         nodeType: 'task',
-        action,
+        action: 'transform_data',
         label: node.data?.label ?? '',
-        config: Object.freeze({ note: parsedConfig.note ?? null }),
+        config: Object.freeze({
+          note: parsedConfig.note ?? null,
+          script: parsedConfig.script?.trim() ?? null,
+        }),
         compensation,
       });
     }
@@ -270,6 +288,32 @@ export function createNodeExecutorRegistry(options = {}) {
     }
 
     if (descriptor.action === 'transform_data') {
+      if (descriptor.config.script) {
+        const startedAt = now();
+        try {
+          const result = await sandboxManager.execute({
+            script: descriptor.config.script,
+            input: context.input ?? null,
+          });
+          return {
+            output: {
+              transformed: true,
+              result: result.output,
+              durationMs: result.durationMs,
+              ...(descriptor.config.note ? { note: descriptor.config.note } : {}),
+            },
+            retryCount: 0,
+          };
+        } catch (error) {
+          throw new NodeExecutionError(
+            error instanceof NodeExecutionError ? error.code : 'SANDBOX_ERROR',
+            error instanceof NodeExecutionError
+              ? error.message
+              : 'The sandbox transformation failed.',
+          );
+        }
+      }
+
       return {
         output: {
           transformed: true,

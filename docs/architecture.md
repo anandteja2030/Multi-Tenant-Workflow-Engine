@@ -678,3 +678,17 @@ Streams, distributed workers, and deployment automation remain unimplemented.
 
 Week 2 Tasks 1 and 2 stop here. Do not start Week 2 Task 3 or later work without
 review and approval.
+
+## 13. Week 3 Task 1 implementation note
+
+- User-defined transformation scripts run through `backend/src/modules/sandbox`.
+- The sandbox uses Node.js Worker Threads with restricted vm contexts, no
+  process, filesystem, network, module, or secret access in the script context,
+  bounded input/output, CPU timeout termination, memory limits, and a concurrent
+  worker cap.
+- `transform_data` remains backward compatible. A missing `script` keeps the
+  Week 2 metadata-only behavior. A `script` runs through the sandbox and stores
+  `{ transformed: true, result, durationMs }` as node output.
+- The sandbox is thread isolation, not a complete hostile-code security
+  boundary. It does not add paid infrastructure, queues, or workers beyond the
+  single API process.

@@ -321,6 +321,31 @@ increments it. If another save changed the draft first, the server returns HTTP
 a conflict message with a **Reload latest** action. The client never sends a
 tenant ID; the server uses only the verified tenant context.
 
+## Week 3 isolated transformation sandbox
+
+Week 3 Task 1 adds an optional user-defined transformation script to the
+existing `transform_data` task. Scripts run in a Node.js Worker Thread, not
+in the Express request process. The worker receives only a JSON-compatible
+`input` value and must return a JSON-compatible value with `return`.
+
+Example configuration:
+
+```json
+{
+  "script": "return { total: input.amount + input.tax, label: input.label.toUpperCase() };"
+}
+```
+
+The sandbox limits are configurable with `SANDBOX_MAX_EXECUTION_TIME_MS`,
+`SANDBOX_MAX_SCRIPT_BYTES`, `SANDBOX_MAX_INPUT_BYTES`,
+`SANDBOX_MAX_OUTPUT_BYTES`, `SANDBOX_MAX_WORKER_MEMORY_MB`,
+`SANDBOX_MAX_CONCURRENT_WORKERS`, `SANDBOX_WORKER_STARTUP_TIMEOUT_MS`, and
+`SANDBOX_WORKER_SHUTDOWN_TIMEOUT_MS`. A timeout terminates the worker. The
+sandbox is thread isolation, not a complete security boundary against hostile
+code; it removes process, filesystem, network, and module access from the
+script context, but Worker Threads share a process and native limits still
+apply.
+
 ## Week 2 execution engine and Saga orchestration
 
 Week 2 Tasks 1 and 2 are implemented in `backend/src/modules/execution/`. Every
@@ -404,7 +429,7 @@ code is executed.
 | Action | Week 2 behavior |
 | --- | --- |
 | `http_request` | Real HTTP call with validated `http`/`https` URL, method allowlist, safe headers, JSON/text body, timeout, bounded retries, and `Idempotency-Key`. Response bodies are never stored or logged. |
-| `transform_data` | Safe metadata-only transform with an optional `note` of at most 500 characters. |
+| `transform_data` | Safe metadata-only transform with an optional `note` of at most 500 characters, or an optional `script` that runs in an isolated Worker Thread sandbox. |
 | `delay` | Bounded wait from `0` to `5000` ms. |
 | `send_email` | Safe simulation placeholder because no paid email provider is approved. It records `{ simulated: true, recipientCount }` and does **not** send email. |
 

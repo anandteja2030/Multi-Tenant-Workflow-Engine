@@ -40,6 +40,58 @@ const envSchema = z.object({
   // take it over after the process stopped during recovery.
   RECOVERY_CLAIM_TTL_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
 
+  // Week 3 isolated transformation sandbox limits. These are hard caps
+  // for the in-process Worker Thread execution environment. They are not a
+  // security boundary against hostile code by themselves.
+  SANDBOX_MAX_EXECUTION_TIME_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .max(60_000)
+    .default(1_000),
+  SANDBOX_MAX_SCRIPT_BYTES: z.coerce
+    .number()
+    .int()
+    .min(16)
+    .max(100_000)
+    .default(10_000),
+  SANDBOX_MAX_INPUT_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(262_144)
+    .default(65_536),
+  SANDBOX_MAX_OUTPUT_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(262_144)
+    .default(65_536),
+  SANDBOX_MAX_WORKER_MEMORY_MB: z.coerce
+    .number()
+    .int()
+    .min(16)
+    .max(512)
+    .default(64),
+  SANDBOX_MAX_CONCURRENT_WORKERS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(64)
+    .default(2),
+  SANDBOX_WORKER_STARTUP_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .max(30_000)
+    .default(2_000),
+  SANDBOX_WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .max(30_000)
+    .default(2_000),
+
   // API key authentication. API_KEY_PEPPER is required by the API server and
   // by the provisioning script, but optional here so health and unit tests can
   // load without secrets. API-key operations fail safely when it is missing.
