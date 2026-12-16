@@ -48,6 +48,7 @@ export const NODE_EXECUTION_STATUSES = Object.freeze([
   'COMPLETED',
   'FAILED',
   'SKIPPED',
+  'UNCERTAIN',
 ]);
 
 export const SAGA_STATUSES = Object.freeze([
@@ -66,6 +67,7 @@ export const COMPENSATION_STATUSES = Object.freeze([
   'RUNNING',
   'COMPLETED',
   'FAILED',
+  'UNCERTAIN',
 ]);
 
 export const SAGA_TRANSITIONS = Object.freeze({

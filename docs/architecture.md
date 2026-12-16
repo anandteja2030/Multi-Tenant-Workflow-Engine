@@ -666,6 +666,13 @@ Streams, distributed workers, and deployment automation remain unimplemented.
   idempotency keys. Response bodies and headers are never persisted or logged.
 - Saga compensation is best-effort business rollback in reverse completion
   order, not a distributed transaction. There is no exactly-once claim.
+- Startup recovery claims each active execution with an atomic tenant-scoped
+  update and persisted claim metadata. Uncertain external outcomes are stored
+  explicitly as `UNCERTAIN` with `EXTERNAL_OUTCOME_UNKNOWN` and are never
+  repeated automatically. Recovery resumes compensation only for persisted safe
+  states (`PENDING` or recorded `FAILED`) with the existing idempotency keys.
+  Safe resume still depends on the external receiver honoring `Idempotency-Key`.
+  Recovery errors are sanitized and stored in recovery metadata.
 - MongoDB Change Streams (Week 2 Task 3), distributed workers, queues, and paid
   services are not implemented. No Redis is added.
 

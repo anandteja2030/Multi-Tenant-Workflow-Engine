@@ -34,12 +34,19 @@ function buildCompensationSummary(saga) {
       step.compensatable &&
       ['PENDING', 'RUNNING'].includes(step.compensation?.status ?? ''),
   ).length;
+  const uncertain = saga.steps.filter(
+    (step) =>
+      step.status === 'COMPLETED' &&
+      step.compensatable &&
+      step.compensation?.status === 'UNCERTAIN',
+  ).length;
 
   return {
-    requiredSteps: completed + failed + pending,
+    requiredSteps: completed + failed + pending + uncertain,
     completedSteps: completed,
     failedSteps: failed,
     pendingSteps: pending,
+    ...(uncertain > 0 ? { uncertainSteps: uncertain } : {}),
   };
 }
 
@@ -48,12 +55,15 @@ export function getRequiredCompensationSteps(saga) {
     return [];
   }
 
+  // Only PENDING (never attempted) and FAILED (recorded failed outcome) steps
+  // can be attempted safely. RUNNING and UNCERTAIN steps may have completed
+  // their external side effect already, so they are never repeated from
+  // recovery.
   return saga.steps.filter(
     (step) =>
       step.status === 'COMPLETED' &&
       step.compensatable &&
-      step.compensation?.status !== 'NOT_REQUIRED' &&
-      step.compensation?.status !== 'COMPLETED',
+      ['PENDING', 'FAILED'].includes(step.compensation?.status ?? ''),
   );
 }
 
@@ -258,10 +268,115 @@ export function createSagaService({
      * Compensates completed compensatable steps in reverse completion order.
      * A failed compensation does not stop later steps. Each attempt is saved.
      */
+    async markInterruptedForwardSteps(context, executionId) {
+      requireTenantContext(context);
+      const saga = await sagaRepository.findByExecutionId(context, executionId);
+
+      if (!saga) {
+        return [];
+      }
+
+      const marked = [];
+
+      for (const step of saga.steps) {
+        if (step.status !== 'RUNNING') {
+          continue;
+        }
+
+        const isExternal = step.action === 'http_request';
+        const error = isExternal
+          ? {
+              code: 'EXTERNAL_OUTCOME_UNKNOWN',
+              message:
+                'The process stopped during an external task. Its external outcome is unknown.',
+            }
+          : {
+              code: 'EXECUTION_INTERRUPTED',
+              message: 'The process stopped before this task finished.',
+            };
+
+        await sagaRepository.updateStep(context, executionId, step.stepId, {
+          status: isExternal ? 'UNCERTAIN' : 'FAILED',
+          error,
+          completedAt: now(),
+        });
+        marked.push({
+          stepId: step.stepId,
+          action: step.action,
+          status: isExternal ? 'UNCERTAIN' : 'FAILED',
+        });
+      }
+
+      return marked;
+    },
+
+    /**
+     * Compensates completed compensatable steps in reverse completion order.
+     * A failed compensation does not stop later steps. Each attempt is saved.
+     * A persisted RUNNING compensation from an interrupted process is marked
+     * UNCERTAIN and is never repeated automatically.
+     */
     async compensate(context, { executionId, prepared }) {
       requireTenantContext(context);
       const saga = await requireSaga(context, executionId);
-      const candidates = getRequiredCompensationSteps(saga).reverse();
+      const uncertainSteps = [];
+
+      for (const step of saga.steps) {
+        if (
+          step.status === 'COMPLETED' &&
+          step.compensatable &&
+          step.compensation?.status === 'RUNNING'
+        ) {
+          const error = {
+            code: 'EXTERNAL_OUTCOME_UNKNOWN',
+            message:
+              'The process stopped during this compensation. Its external outcome is unknown.',
+          };
+          const completedAt = now();
+          const startedAt =
+            step.compensation?.startedAt instanceof Date
+              ? step.compensation.startedAt
+              : completedAt;
+          const attemptNumber = (step.compensation?.attempts ?? 0) + 1;
+
+          await sagaRepository.recordCompensationAttempt(
+            context,
+            executionId,
+            step.stepId,
+            {
+              attempt: attemptNumber,
+              status: 'UNCERTAIN',
+              startedAt,
+              completedAt,
+              durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+              error,
+            },
+            {
+              'compensation.status': 'UNCERTAIN',
+              'compensation.lastError': error,
+            },
+          );
+          uncertainSteps.push({
+            stepId: step.stepId,
+            action: step.action,
+            label: step.label,
+            error,
+          });
+          logger?.warn?.(
+            {
+              tenantId: requireTenantContext(context),
+              executionId,
+              stepId: step.stepId,
+              errorCode: error.code,
+            },
+            'Compensation outcome is uncertain after interruption',
+          );
+        }
+      }
+
+      const refreshedSaga =
+        uncertainSteps.length > 0 ? await requireSaga(context, executionId) : saga;
+      const candidates = getRequiredCompensationSteps(refreshedSaga).reverse();
       const completedStepIds = [];
       const failedSteps = [];
 
@@ -396,10 +511,11 @@ export function createSagaService({
       }
 
       return {
-        status: failedSteps.length === 0 ? 'COMPLETED' : 'PARTIAL',
-        requiredSteps: completedStepIds.length + failedSteps.length,
+        status: failedSteps.length === 0 && uncertainSteps.length === 0 ? 'COMPLETED' : 'PARTIAL',
+        requiredSteps: completedStepIds.length + failedSteps.length + uncertainSteps.length,
         completedStepIds,
         failedSteps,
+        ...(uncertainSteps.length > 0 ? { uncertainSteps } : {}),
       };
     },
 
@@ -424,6 +540,7 @@ export function createSagaService({
 
     async partialCompensation(context, executionId, summary) {
       requireTenantContext(context);
+      const uncertainCount = summary.uncertainSteps?.length ?? 0;
       const { saga } = await sagaRepository.transitionStatus(
         context,
         executionId,
@@ -434,6 +551,7 @@ export function createSagaService({
             completedSteps: summary.completedStepIds.length,
             failedSteps: summary.failedSteps.length,
             pendingSteps: 0,
+            ...(uncertainCount > 0 ? { uncertainSteps: uncertainCount } : {}),
           },
           completedAt: now(),
         },

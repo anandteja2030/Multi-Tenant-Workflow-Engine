@@ -44,6 +44,18 @@ const workflowSnapshotSchema = new Schema(
   { _id: false },
 );
 
+const recoverySchema = new Schema(
+  {
+    claimId: { type: String, default: null },
+    claimedAt: { type: Date, default: null },
+    claimExpiresAt: { type: Date, default: null },
+    attempts: { type: Number, default: 0, min: 0 },
+    completedAt: { type: Date, default: null },
+    lastError: { type: Schema.Types.Mixed, default: null },
+  },
+  { _id: false },
+);
+
 const workflowExecutionSchema = new Schema(
   {
     tenantId: {
@@ -112,6 +124,10 @@ const workflowExecutionSchema = new Schema(
       }),
     },
     retry: { type: Schema.Types.Mixed, default: () => ({ totalRetries: 0 }) },
+    // Persisted recovery claim and attempt metadata. A claim makes concurrent
+    // recovery attempts safe; claimExpiresAt lets a later start take over after
+    // a process stopped while holding the claim.
+    recovery: { type: recoverySchema, default: () => ({}) },
     startedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
   },
@@ -273,7 +289,7 @@ executionEventSchema.index(
 const compensationAttemptSchema = new Schema(
   {
     attempt: { type: Number, required: true, min: 1 },
-    status: { type: String, required: true, enum: ['SUCCEEDED', 'FAILED'] },
+    status: { type: String, required: true, enum: ['SUCCEEDED', 'FAILED', 'UNCERTAIN'] },
     startedAt: { type: Date, required: true },
     completedAt: { type: Date, required: true },
     durationMs: { type: Number, min: 0 },
@@ -293,6 +309,7 @@ const sagaCompensationSchema = new Schema(
         'RUNNING',
         'COMPLETED',
         'FAILED',
+        'UNCERTAIN',
       ],
       default: 'NOT_REQUIRED',
     },
@@ -313,7 +330,7 @@ const sagaStepSchema = new Schema(
     status: {
       type: String,
       required: true,
-      enum: ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'],
+      enum: ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'UNCERTAIN'],
       default: 'PENDING',
     },
     compensatable: { type: Boolean, default: false },

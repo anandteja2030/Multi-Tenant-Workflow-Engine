@@ -543,18 +543,96 @@ and interrupted records.
 
 On startup, after MongoDB connects, the server runs recovery for each tenant
 using a verified tenant context. Startup recovery is privileged maintenance, not
-a public cross-tenant repository method:
+a public cross-tenant repository method. Each tenant is handled in a separate
+try block so one tenant failure does not stop other tenants.
+
+Recovery claims:
+
+- Recovery claims one active execution with an atomic tenant-scoped update that
+  matches `tenantId`, `executionId`, `status`, and a free or expired claim.
+  Claim metadata is stored on the execution in `recovery` (`claimId`,
+  `claimedAt`, `claimExpiresAt`, `attempts`, `completedAt`, `lastError`).
+- Concurrent recovery attempts skip an execution that is already claimed. Only
+  one attempt processes one execution at a time.
+- Repeated recovery calls are idempotent. Terminal executions are not listed as
+  active, so later calls do no work.
+- If a process stops while holding a claim, a later start can take over after
+  `RECOVERY_CLAIM_TTL_MS` (default 120000 ms). The attempt count is incremented.
+- Recovery errors are sanitized. Logs contain safe tenant, execution, and error
+  code fields only. Persisted `recovery.lastError` stores `{ code, message }`
+  with no URLs, headers, payloads, or secrets. A failed recovery releases its
+  claim so a later attempt can retry.
+
+Recovery behavior:
 
 - Active `PENDING`, `RUNNING`, or `WAITING` executions are marked `FAILED` with
-  error code `EXECUTION_INTERRUPTED`. Unfinished nodes become `SKIPPED` with
-  `execution_interrupted`. A `RUNNING` Saga becomes `FAILED` with the same
-  reason. The active lock is released so the workflow can run again.
-- An interrupted execution in `COMPENSATING` with a `COMPENSATING` Saga resumes
-  compensation from persisted Saga progress and snapshot configuration. It ends
-  `COMPENSATED` when all remaining compensations succeed, or `FAILED` with a
-  `PARTIALLY_COMPENSATED` Saga when they do not.
+  error code `EXECUTION_INTERRUPTED`. Recovery never re-runs forward tasks.
+  Unfinished local-only nodes become `SKIPPED` with `execution_interrupted`.
+  A running `http_request` forward step becomes `UNCERTAIN` with error code
+  `EXTERNAL_OUTCOME_UNKNOWN`, and its node becomes `UNCERTAIN`. A `RUNNING` Saga
+  becomes `FAILED`. The active lock is released so the workflow can run again.
+- An interrupted execution in `COMPENSATING` resumes compensation from persisted
+  Saga progress and snapshot configuration. Only `PENDING` steps (never
+  attempted) and `FAILED` steps (recorded failed outcome) are retried. They keep
+  the same `<executionId>:<nodeId>:compensate` `Idempotency-Key`.
+- A persisted `RUNNING` compensation step from an interrupted process may have
+  already changed the external system. Recovery records an `UNCERTAIN` attempt
+  with error code `EXTERNAL_OUTCOME_UNKNOWN`, sets the step compensation status
+  to `UNCERTAIN`, and never repeats it automatically. Later safe steps still
+  run in reverse completion order.
+- If all required compensations are confirmed complete, the execution becomes
+  `COMPENSATED`. If any step failed or is `UNCERTAIN`, the execution becomes
+  `FAILED` and the Saga becomes `PARTIALLY_COMPENSATED` with `uncertainSteps`
+  reported when present.
+- If the Saga already reached `COMPENSATED` or `PARTIALLY_COMPENSATED` but the
+  execution is still `COMPENSATING`, recovery finalizes the execution from the
+  persisted Saga state without calling compensation again.
+- If the execution is `RUNNING` but the Saga is already `COMPENSATING`
+  (a stop between the two writes), recovery moves the execution to
+  `COMPENSATING` and then resumes safe compensation steps.
 - Persisted execution, node, history, and Saga records remain available for
   inspection after restart.
+
+#### Crash-window analysis
+
+| Crash window | Persisted evidence | Recovery result |
+| --- | --- | --- |
+| Before a forward task starts | Execution `RUNNING`; step absent or `RUNNING`; node `RUNNING` | Execution becomes `FAILED` (`EXECUTION_INTERRUPTED`). No external call is repeated. |
+| During an external HTTP forward request | Forward step persisted `RUNNING` | Step and node become `UNCERTAIN` (`EXTERNAL_OUTCOME_UNKNOWN`). No automatic repeat. Operator must check the external system. |
+| After an external forward request succeeds but before its result is saved | Forward step still persisted `RUNNING`; result not stored | Same as above. The external effect may have happened. Recovery does not mark it succeeded or failed, and does not repeat it. |
+| Before a compensation starts | Compensation persisted `PENDING` | Recovery retries it with the same `Idempotency-Key`. This is safe only if the external receiver deduplicates that key. |
+| During a compensation HTTP request | Compensation persisted `RUNNING` | Compensation attempt becomes `UNCERTAIN` (`EXTERNAL_OUTCOME_UNKNOWN`). Not repeated automatically. Execution ends `FAILED` with `PARTIALLY_COMPENSATED`. |
+| After a compensation succeeds but before its result is saved | Compensation still persisted `RUNNING` | Same as above. The rollback may have succeeded, but it is not falsely marked `COMPLETED` and is not repeated. |
+| Crash between Saga `COMPENSATING` and execution `COMPENSATING` | Saga `COMPENSATING`; execution `RUNNING` | Recovery moves the execution to `COMPENSATING` and resumes only safe steps. |
+| Crash between Saga terminal compensation state and execution terminal state | Saga `COMPENSATED` or `PARTIALLY_COMPENSATED`; execution `COMPENSATING` | Recovery finalizes the execution without new compensation calls. |
+| Concurrent recovery attempts | Atomic claim on the execution | One attempt claims and processes the record. Other attempts skip it. |
+| Repeated server restarts | Recovery claim metadata and terminal states | Terminal records are skipped. A claim left by a stopped recovery is taken over after its expiry. Uncertain external outcomes are never repeated. |
+
+#### Recovery guarantees and limits
+
+- Recovery is idempotent, tenant-scoped, and prevents two recovery attempts from
+  processing the same execution at the same time through the atomic claim.
+- Recovery never repeats a forward side effect. It resumes compensation only
+  when the persisted state is safe (`PENDING` or a recorded `FAILED` outcome)
+  and the `http_request` compensation handler sends an `Idempotency-Key`.
+- Uncertain external outcomes are stored explicitly as `UNCERTAIN` with
+  `EXTERNAL_OUTCOME_UNKNOWN`. They are never marked successful or failed, and
+  they are never retried automatically.
+- **Idempotency limitation:** `Idempotency-Key` headers reduce duplicate side
+  effects only when the external system honors them. This project does not
+  guarantee exactly-once external execution. A crash after an external side
+  effect and before its result write can leave an external change that needs
+  manual review.
+- **Missing compensation limit:** recovery of an interrupted forward `RUNNING`
+  execution does not automatically start compensation for earlier completed
+  compensatable steps. Those steps stay visible in the Saga for manual review.
+  Automatic rollback is started only when the execution was already
+  `COMPENSATING` or the Saga was already `COMPENSATING`.
+- **Manual intervention cases:** any `FAILED` execution with an `UNCERTAIN`
+  forward step or node, any `PARTIALLY_COMPENSATED` Saga, any compensation step
+  with `UNCERTAIN` or `FAILED` status, and any failure recorded in
+  `recovery.lastError`. Check the external system before retrying or starting a
+  new execution with the same business operation.
 
 Execution is synchronous in Tasks 1 and 2: the start request waits for the
 workflow to finish. There are no background workers, scheduled jobs, or Change
@@ -798,8 +876,13 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
   transitions, safe cancellation, tenant isolation and scopes, successful Saga
   completion, reverse-order compensation, compensation failure and partial
   compensation, sanitized errors/logs, and restart recovery (including resuming
-  persisted compensation). Integration tests use real temporary MongoDB and a
-  real local HTTP server for external calls and compensation.
+  persisted compensation). Recovery hardening tests cover repeated recovery
+  calls, concurrent recovery claims, crashes before and after forward and
+  compensation persistence, uncertain external outcomes, recovery tenant
+  isolation, repeated restart cycles with stale claim takeover, sanitized
+  recovery errors, and safe retry of a failed compensation. Integration tests
+  use real temporary MongoDB and a real local HTTP server for external calls and
+  compensation.
 - Frontend tests run with Node's test runner against the pure validation,
   transfer, layout, and Zustand store modules.
 
@@ -874,9 +957,12 @@ No secrets are needed. It uses no paid services.
   happen once even if a response is lost, and a process stop around an external
   call can leave a step marked interrupted.
 - Startup recovery marks interrupted `PENDING`, `RUNNING`, and `WAITING`
-  executions failed for review. It resumes interrupted compensation from
-  persisted Saga state, but it does not automatically re-run a failed forward
-  workflow or reverse external effects that have no configured compensation.
+  executions failed for review. It resumes interrupted compensation only from
+  persisted safe states (`PENDING` or recorded `FAILED`), marks unknown
+  compensation outcomes `UNCERTAIN`, and never repeats uncertain external side
+  effects automatically. It does not automatically re-run a failed forward
+  workflow, start compensation for an interrupted forward execution, or reverse
+  external effects that have no configured compensation.
 - Safe cancellation is allowed only for `PENDING` or `WAITING` executions; the
   synchronous API cannot cancel a currently running HTTP call.
 - The `http_request` handler validates URLs, blocks credentials and common

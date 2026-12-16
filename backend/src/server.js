@@ -29,7 +29,13 @@ async function start() {
       logger,
     });
     if (recovered.length > 0) {
-      logger.warn({ recoveredExecutions: recovered.length }, 'Recovered interrupted executions');
+      logger.warn(
+        {
+          recoveredExecutions: recovered.length,
+          failedRecoveries: recovered.filter((item) => item.status === 'RECOVERY_FAILED').length,
+        },
+        'Recovered interrupted executions',
+      );
     }
   } catch (error) {
     logger.error(

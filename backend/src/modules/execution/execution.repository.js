@@ -246,6 +246,126 @@ export function createExecutionRepository(models) {
       );
     },
 
+    /**
+     * Atomically claims an active execution for recovery. Only one caller can
+     * hold the claim while it is current. A claim whose expiry passed can be
+     * taken over after a process stopped during recovery. The filter includes
+     * the verified tenantId, so recovery cannot claim another tenant's record.
+     */
+    async claimForRecovery(context, executionId, { claimId, now: claimedAt, expiresAt }) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = normalizeExecutionId(executionId);
+
+      if (
+        typeof claimId !== 'string' ||
+        claimId.trim().length === 0 ||
+        !(claimedAt instanceof Date) ||
+        !(expiresAt instanceof Date)
+      ) {
+        throw new ValidationError('A valid recovery claim is required.');
+      }
+
+      return runDatabaseOperation(
+        () =>
+          WorkflowExecution.findOneAndUpdate(
+            {
+              tenantId,
+              executionId: normalizedId,
+              status: { $in: ACTIVE_EXECUTION_STATUSES },
+              $or: [
+                { 'recovery.claimId': null },
+                { 'recovery.claimExpiresAt': { $lte: claimedAt } },
+              ],
+            },
+            {
+              $set: {
+                'recovery.claimId': claimId,
+                'recovery.claimedAt': claimedAt,
+                'recovery.claimExpiresAt': expiresAt,
+                'recovery.lastError': null,
+              },
+              $inc: { 'recovery.attempts': 1 },
+            },
+            { returnDocument: 'after', runValidators: true },
+          )
+            .lean()
+            .exec(),
+        'WorkflowExecution',
+      );
+    },
+
+    /**
+     * Records a sanitized recovery error and releases the claim so a later
+     * recovery attempt can retry the still-active execution.
+     */
+    async recordRecoveryFailure(context, executionId, { claimId, error, now: failedAt }) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = normalizeExecutionId(executionId);
+
+      if (typeof claimId !== 'string' || claimId.trim().length === 0) {
+        throw new ValidationError('A valid recovery claim is required.');
+      }
+
+      return runDatabaseOperation(
+        () =>
+          WorkflowExecution.findOneAndUpdate(
+            {
+              tenantId,
+              executionId: normalizedId,
+              'recovery.claimId': claimId,
+              status: { $in: ACTIVE_EXECUTION_STATUSES },
+            },
+            {
+              $set: {
+                'recovery.lastError': error,
+                'recovery.claimedAt': failedAt,
+              },
+              $unset: {
+                'recovery.claimId': 1,
+                'recovery.claimExpiresAt': 1,
+              },
+            },
+            { returnDocument: 'after', runValidators: true },
+          )
+            .lean()
+            .exec(),
+        'WorkflowExecution',
+      );
+    },
+
+    /**
+     * Marks a completed recovery attempt. Only the claim owner can update it.
+     */
+    async finishRecovery(context, executionId, { claimId, now: completedAt, error = null }) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = normalizeExecutionId(executionId);
+
+      if (typeof claimId !== 'string' || claimId.trim().length === 0) {
+        throw new ValidationError('A valid recovery claim is required.');
+      }
+
+      return runDatabaseOperation(
+        () =>
+          WorkflowExecution.findOneAndUpdate(
+            { tenantId, executionId: normalizedId, 'recovery.claimId': claimId },
+            {
+              $set: {
+                'recovery.completedAt': completedAt,
+                'recovery.lastError': error,
+              },
+              $unset: {
+                'recovery.claimId': 1,
+                'recovery.claimExpiresAt': 1,
+              },
+            },
+            { returnDocument: 'after', runValidators: true },
+          )
+            .lean()
+            .exec(),
+        'WorkflowExecution',
+      );
+    },
+
     async listActive(context) {
       const tenantId = requireTenantContext(context);
 

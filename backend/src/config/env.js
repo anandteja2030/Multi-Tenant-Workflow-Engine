@@ -36,6 +36,9 @@ const envSchema = z.object({
   HTTP_TASK_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
   HTTP_TASK_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(0),
   HTTP_TASK_RETRY_BACKOFF_MS: z.coerce.number().int().min(0).max(5_000).default(50),
+  // How long a startup recovery claim stays owned before a later start can
+  // take it over after the process stopped during recovery.
+  RECOVERY_CLAIM_TTL_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
 
   // API key authentication. API_KEY_PEPPER is required by the API server and
   // by the provisioning script, but optional here so health and unit tests can

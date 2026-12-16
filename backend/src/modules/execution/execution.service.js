@@ -49,6 +49,62 @@ function sha256(value) {
   return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex');
 }
 
+function sanitizeRecoveryError(error) {
+  if (error instanceof NodeExecutionError) {
+    return { code: error.code, message: error.message };
+  }
+  if (error?.code === 'INVALID_STATE_TRANSITION') {
+    return {
+      code: 'RECOVERY_STATE_CONFLICT',
+      message: 'Execution state changed during recovery.',
+    };
+  }
+  return { code: 'RECOVERY_ERROR', message: 'Execution recovery failed.' };
+}
+
+function summarizePersistedCompensation(saga) {
+  const steps = (saga?.steps ?? []).filter(
+    (step) => step.status === 'COMPLETED' && step.compensatable,
+  );
+  const completedStepIds = steps
+    .filter((step) => step.compensation?.status === 'COMPLETED')
+    .map((step) => step.stepId);
+  const failedSteps = steps
+    .filter((step) => step.compensation?.status === 'FAILED')
+    .map((step) => ({
+      stepId: step.stepId,
+      action: step.action,
+      label: step.label ?? '',
+      error: step.compensation?.lastError ?? {
+        code: 'COMPENSATION_ERROR',
+        message: 'Compensation action failed.',
+      },
+    }));
+  const uncertainSteps = steps
+    .filter((step) => step.compensation?.status === 'UNCERTAIN')
+    .map((step) => ({
+      stepId: step.stepId,
+      action: step.action,
+      label: step.label ?? '',
+      error: step.compensation?.lastError ?? {
+        code: 'EXTERNAL_OUTCOME_UNKNOWN',
+        message: 'The external outcome is unknown.',
+      },
+    }));
+  const pendingSteps = steps.filter((step) =>
+    ['PENDING', 'RUNNING'].includes(step.compensation?.status ?? ''),
+  );
+
+  return {
+    status: failedSteps.length === 0 && uncertainSteps.length === 0 ? 'COMPLETED' : 'PARTIAL',
+    requiredSteps:
+      completedStepIds.length + failedSteps.length + uncertainSteps.length + pendingSteps.length,
+    completedStepIds,
+    failedSteps,
+    ...(uncertainSteps.length > 0 ? { uncertainSteps } : {}),
+  };
+}
+
 function summarizeNodeState(nodeExecutions, totalNodes) {
   const completedNodes = nodeExecutions.filter((item) => item.status === 'COMPLETED').length;
   const skippedNodes = nodeExecutions.filter((item) => item.status === 'SKIPPED').length;
@@ -102,6 +158,7 @@ export function createExecutionService({
   }
 
   const executionTimeoutMs = envConfig.executionTimeoutMs ?? env.EXECUTION_TIMEOUT_MS;
+  const recoveryClaimTtlMs = envConfig.recoveryClaimTtlMs ?? env.RECOVERY_CLAIM_TTL_MS;
   const executionTransitions = createExecutionTransitions({
     executionRepository,
     executionEventRepository,
@@ -125,6 +182,303 @@ export function createExecutionService({
     now,
     nowMs,
   });
+
+  async function finalizeRecovery(context, executionId, claimId, error = null) {
+    try {
+      await executionRepository.finishRecovery(context, executionId, {
+        claimId,
+        now: now(),
+        error,
+      });
+    } catch (settleError) {
+      const sanitized = sanitizeRecoveryError(settleError);
+      logger?.warn?.(
+        {
+          tenantId: requireTenantContext(context),
+          executionId,
+          errorCode: sanitized.code,
+        },
+        'Recovery metadata update failed',
+      );
+    }
+  }
+
+  async function recoverClaimedExecution(context, execution, claimId) {
+    const tenantId = requireTenantContext(context);
+    const executionId = execution.executionId;
+    const totalNodes = execution.workflowSnapshot?.nodes?.length ?? 0;
+    const recoveryAttempt = execution.recovery?.attempts ?? null;
+    const saga = await sagaService.getSagaRecord(context, executionId);
+
+    // Crash after the Saga finished compensation but before the execution
+    // transition was stored. Finish the execution from the persisted Saga
+    // state without calling any compensation again.
+    if (
+      execution.status === 'COMPENSATING' &&
+      saga &&
+      (saga.status === 'COMPENSATED' || saga.status === 'PARTIALLY_COMPENSATED')
+    ) {
+      await nodeExecutionRepository.skipUnfinished(
+        context,
+        executionId,
+        'execution_interrupted',
+      );
+      const state = await readNodeState(context, execution, totalNodes);
+      const persisted = summarizePersistedCompensation(saga);
+      const targetState = saga.status === 'COMPENSATED' ? 'COMPENSATED' : 'FAILED';
+      const final = await executionTransitions.transition(context, executionId, targetState, {
+        updates: {
+          completedAt: now(),
+          currentNodeId: execution.currentNodeId ?? null,
+          ...(targetState === 'FAILED'
+            ? {
+                error: execution.error ?? {
+                  code: 'EXECUTION_INTERRUPTED',
+                  message:
+                    'The API process stopped before this execution finished. Start a new execution.',
+                },
+              }
+            : {}),
+          output: { compensation: persisted },
+          ...state,
+        },
+        nodeId: execution.currentNodeId ?? null,
+        reason: 'recovered compensation after restart',
+        metadata: { recoveryAttempt },
+      });
+      await finalizeRecovery(context, executionId, claimId);
+      return { executionId, status: final.status };
+    }
+
+    // Compensation was started in the Saga. Resume only safe steps from the
+    // persisted Saga. RUNNING compensation steps become UNCERTAIN and are not
+    // repeated automatically.
+    if (
+      saga &&
+      saga.status === 'COMPENSATING' &&
+      (execution.status === 'COMPENSATING' || execution.status === 'RUNNING')
+    ) {
+      await sagaService.markInterruptedForwardSteps(context, executionId);
+      let currentExecution = execution;
+
+      if (currentExecution.status !== 'COMPENSATING') {
+        const failure = saga.failureReason ??
+          currentExecution.error ?? {
+            code: 'EXECUTION_INTERRUPTED',
+            message:
+              'The API process stopped before this execution finished. Start a new execution.',
+          };
+        currentExecution = await executionTransitions.transition(
+          context,
+          executionId,
+          'COMPENSATING',
+          {
+            updates: {
+              currentNodeId: currentExecution.currentNodeId ?? null,
+              error: currentExecution.error ?? failure,
+            },
+            nodeId: currentExecution.currentNodeId ?? null,
+            reason: 'compensation resumed after restart',
+            metadata: { recoveryAttempt },
+          },
+        );
+      }
+
+      try {
+        const prepared = registry.prepareWorkflow(currentExecution.workflowSnapshot.nodes);
+        const summary = await sagaService.compensate(context, { executionId, prepared });
+        await nodeExecutionRepository.skipUnfinished(
+          context,
+          executionId,
+          'execution_interrupted',
+        );
+        const state = await readNodeState(context, currentExecution, totalNodes);
+        const uncertainCount = summary.uncertainSteps?.length ?? 0;
+
+        if (summary.failedSteps.length === 0 && uncertainCount === 0) {
+          await sagaService.completeCompensation(context, executionId, summary);
+          const final = await executionTransitions.transition(context, executionId, 'COMPENSATED', {
+            updates: {
+              completedAt: now(),
+              currentNodeId: currentExecution.currentNodeId ?? null,
+              output: { compensation: summary },
+              ...state,
+            },
+            nodeId: currentExecution.currentNodeId ?? null,
+            reason: 'recovered compensation after restart',
+            metadata: { recoveryAttempt },
+          });
+          await finalizeRecovery(context, executionId, claimId);
+          return { executionId, status: final.status };
+        }
+
+        await sagaService.partialCompensation(context, executionId, summary);
+        const final = await executionTransitions.transition(context, executionId, 'FAILED', {
+          updates: {
+            completedAt: now(),
+            currentNodeId: currentExecution.currentNodeId ?? null,
+            error: currentExecution.error ?? {
+              code: 'EXECUTION_INTERRUPTED',
+              message:
+                'The API process stopped before this execution finished. Start a new execution.',
+            },
+            output: { compensation: summary },
+            ...state,
+          },
+          nodeId: currentExecution.currentNodeId ?? null,
+          reason: 'recovered compensation after restart',
+          metadata: { recoveryAttempt, uncertainSteps: uncertainCount },
+        });
+        await finalizeRecovery(context, executionId, claimId);
+        return { executionId, status: final.status };
+      } catch (error) {
+        const sanitized = sanitizeRecoveryError(error);
+        logger?.error?.(
+          {
+            tenantId,
+            executionId,
+            errorCode: sanitized.code,
+            errorMessage: sanitized.message,
+          },
+          'Compensation recovery failed',
+        );
+        await nodeExecutionRepository.skipUnfinished(
+          context,
+          executionId,
+          'execution_interrupted',
+        );
+        const latestSaga = await sagaService.getSagaRecord(context, executionId);
+        const persisted = summarizePersistedCompensation(latestSaga);
+        const persistedUncertain = persisted.uncertainSteps ?? [];
+        const remaining = getRequiredCompensationSteps(latestSaga);
+        const failure = {
+          code: 'RECOVERY_ERROR',
+          message: 'Compensation could not be resumed after restart.',
+        };
+        const summary = {
+          status: 'PARTIAL',
+          requiredSteps:
+            persisted.completedStepIds.length +
+            persisted.failedSteps.length +
+            persistedUncertain.length +
+            remaining.length,
+          completedStepIds: persisted.completedStepIds,
+          failedSteps: [
+            ...persisted.failedSteps,
+            ...remaining.map((step) => ({
+              stepId: step.stepId,
+              action: step.action,
+              label: step.label ?? '',
+              error: failure,
+            })),
+          ],
+          ...(persistedUncertain.length > 0 ? { uncertainSteps: persistedUncertain } : {}),
+        };
+        const state = await readNodeState(context, currentExecution, totalNodes);
+        await sagaService.partialCompensation(context, executionId, summary).catch(() => {});
+        const final = await executionTransitions.transition(context, executionId, 'FAILED', {
+          updates: {
+            completedAt: now(),
+            currentNodeId: currentExecution.currentNodeId ?? null,
+            error: currentExecution.error ?? failure,
+            output: { compensation: summary },
+            ...state,
+          },
+          nodeId: currentExecution.currentNodeId ?? null,
+          reason: 'compensation recovery failed',
+          metadata: { recoveryAttempt },
+        });
+        await finalizeRecovery(context, executionId, claimId, sanitized);
+        return { executionId, status: final.status };
+      }
+    }
+
+    // Interrupted forward execution (or an inconsistent active record).
+    // Forward side effects are never repeated. An interrupted external task is
+    // marked UNCERTAIN; local-only interrupted steps are marked FAILED.
+    const markedSteps = await sagaService.markInterruptedForwardSteps(context, executionId);
+
+    for (const marked of markedSteps) {
+      if (marked.status === 'UNCERTAIN') {
+        await nodeExecutionRepository
+          .updateNode(context, executionId, marked.stepId, {
+            status: 'UNCERTAIN',
+            completedAt: now(),
+            error: {
+              code: 'EXTERNAL_OUTCOME_UNKNOWN',
+              message:
+                'The process stopped during an external task. Its external outcome is unknown.',
+            },
+          })
+          .catch(() => null);
+      }
+    }
+
+    await nodeExecutionRepository.skipUnfinished(
+      context,
+      executionId,
+      'execution_interrupted',
+    );
+    const state = await readNodeState(context, execution, totalNodes);
+    const failure = {
+      code: 'EXECUTION_INTERRUPTED',
+      message:
+        'The API process stopped before this execution finished. Start a new execution.',
+    };
+    let compensationSummary = {
+      status: 'NOT_REQUIRED',
+      requiredSteps: 0,
+      completedStepIds: [],
+      failedSteps: [],
+    };
+
+    if (saga && saga.status === 'COMPENSATING') {
+      const persisted = summarizePersistedCompensation(saga);
+      const persistedUncertain = persisted.uncertainSteps ?? [];
+      const remaining = getRequiredCompensationSteps(saga);
+      const recoveryFailure = {
+        code: 'RECOVERY_ERROR',
+        message: 'Compensation could not be resumed after restart.',
+      };
+      compensationSummary = {
+        status: 'PARTIAL',
+        requiredSteps:
+          persisted.completedStepIds.length +
+          persisted.failedSteps.length +
+          persistedUncertain.length +
+          remaining.length,
+        completedStepIds: persisted.completedStepIds,
+        failedSteps: [
+          ...persisted.failedSteps,
+          ...remaining.map((step) => ({
+            stepId: step.stepId,
+            action: step.action,
+            label: step.label ?? '',
+            error: recoveryFailure,
+          })),
+        ],
+        ...(persistedUncertain.length > 0 ? { uncertainSteps: persistedUncertain } : {}),
+      };
+      await sagaService.partialCompensation(context, executionId, compensationSummary).catch(() => {});
+    } else if (saga && saga.status === 'RUNNING') {
+      await sagaService.failSaga(context, executionId, failure);
+    }
+
+    const final = await executionTransitions.transition(context, executionId, 'FAILED', {
+      updates: {
+        completedAt: now(),
+        currentNodeId: execution.currentNodeId ?? null,
+        error: execution.error ?? failure,
+        output: { compensation: compensationSummary },
+        ...state,
+      },
+      nodeId: execution.currentNodeId ?? null,
+      reason: 'recovered after process restart',
+      metadata: { recoveryAttempt },
+    });
+    await finalizeRecovery(context, executionId, claimId);
+    return { executionId, status: final.status };
+  }
 
   async function requireExecution(context, executionId) {
     const execution = await executionRepository.findByExecutionId(context, executionId);
@@ -393,181 +747,81 @@ export function createExecutionService({
     },
 
     /**
-     * Startup recovery for one tenant. Interrupted active executions are made
-     * terminal so workflow locks are released. Interrupted compensation is
-     * resumed from persisted saga state where possible.
+     * Startup recovery for one tenant. Each active execution is claimed with an
+     * atomic tenant-scoped update before work starts. Concurrent attempts skip
+     * a record that is already claimed. Interrupted compensation resumes only
+     * from persisted safe states; uncertain external outcomes are never
+     * repeated automatically.
      */
     async recoverInterruptedExecutions(context) {
-      requireTenantContext(context);
+      const tenantId = requireTenantContext(context);
       const active = await executionRepository.listActive(context);
       const recovered = [];
 
-      for (const execution of active) {
-        const executionId = execution.executionId;
-        const saga = await sagaService.getSagaRecord(context, executionId);
+      for (const candidate of active) {
+        const executionId = candidate.executionId;
+        const claimId = randomUUID();
+        const claimedAt = now();
+        const expiresAt = new Date(claimedAt.getTime() + recoveryClaimTtlMs);
+        let execution;
 
-        if (execution.status === 'COMPENSATING' && saga?.status === 'COMPENSATING') {
-          try {
-            const prepared = registry.prepareWorkflow(execution.workflowSnapshot.nodes);
-            const summary = await sagaService.compensate(context, { executionId, prepared });
-            await nodeExecutionRepository.skipUnfinished(
-              context,
-              executionId,
-              'execution_interrupted',
-            );
-            const state = await readNodeState(
-              context,
-              execution,
-              execution.workflowSnapshot.nodes.length,
-            );
-
-            if (summary.failedSteps.length === 0) {
-              await sagaService.completeCompensation(context, executionId, summary);
-              const final = await executionTransitions.transition(
-                context,
-                executionId,
-                'COMPENSATED',
-                {
-                  updates: {
-                    completedAt: now(),
-                    currentNodeId: execution.currentNodeId ?? null,
-                    output: { compensation: summary },
-                    ...state,
-                  },
-                  nodeId: execution.currentNodeId,
-                  reason: 'recovered compensation after restart',
-                },
-              );
-              recovered.push({ executionId, status: final.status });
-            } else {
-              await sagaService.partialCompensation(context, executionId, summary);
-              const final = await executionTransitions.transition(
-                context,
-                executionId,
-                'FAILED',
-                {
-                  updates: {
-                    completedAt: now(),
-                    currentNodeId: execution.currentNodeId ?? null,
-                    error: execution.error ?? {
-                      code: 'EXECUTION_INTERRUPTED',
-                      message:
-                        'The API process stopped before this execution finished. Start a new execution.',
-                    },
-                    output: { compensation: summary },
-                    ...state,
-                  },
-                  nodeId: execution.currentNodeId,
-                  reason: 'recovered compensation after restart',
-                },
-              );
-              recovered.push({ executionId, status: final.status });
-            }
-          } catch (error) {
-            logger?.error?.(
-              {
-                tenantId: requireTenantContext(context),
-                executionId,
-                errorCode: error instanceof NodeExecutionError ? error.code : 'RECOVERY_ERROR',
-              },
-              'Compensation recovery failed',
-            );
-            await nodeExecutionRepository.skipUnfinished(
-              context,
-              executionId,
-              'execution_interrupted',
-            );
-            const remaining = getRequiredCompensationSteps(saga);
-            const completedSteps = saga.steps
-              .filter((step) => step.compensation?.status === 'COMPLETED')
-              .map((step) => step.stepId);
-            const failure = {
-              code: 'RECOVERY_ERROR',
-              message: 'Compensation could not be resumed after restart.',
-            };
-            const summary = {
-              status: 'PARTIAL',
-              requiredSteps: completedSteps.length + remaining.length,
-              completedStepIds: completedSteps,
-              failedSteps: remaining.map((step) => ({
-                stepId: step.stepId,
-                action: step.action,
-                label: step.label,
-                error: failure,
-              })),
-            };
-            const state = await readNodeState(
-              context,
-              execution,
-              execution.workflowSnapshot.nodes.length,
-            );
-            await sagaService.partialCompensation(context, executionId, summary).catch(() => {});
-            const final = await executionTransitions
-              .transition(context, executionId, 'FAILED', {
-                updates: {
-                  completedAt: now(),
-                  currentNodeId: execution.currentNodeId ?? null,
-                  error: execution.error ?? failure,
-                  output: { compensation: summary },
-                  ...state,
-                },
-                nodeId: execution.currentNodeId,
-                reason: 'compensation recovery failed',
-              })
-              .catch(() => null);
-            if (final) {
-              recovered.push({ executionId, status: final.status });
-            }
-          }
+        try {
+          execution = await executionRepository.claimForRecovery(context, executionId, {
+            claimId,
+            now: claimedAt,
+            expiresAt,
+          });
+        } catch (error) {
+          const sanitized = sanitizeRecoveryError(error);
+          logger?.error?.(
+            { tenantId, executionId, errorCode: sanitized.code },
+            'Execution recovery claim failed',
+          );
+          recovered.push({ executionId, status: 'RECOVERY_FAILED', error: sanitized });
           continue;
         }
 
-        await nodeExecutionRepository.skipUnfinished(
-          context,
-          executionId,
-          'execution_interrupted',
-        );
-        const state = await readNodeState(
-          context,
-          execution,
-          execution.workflowSnapshot.nodes.length,
-        );
-        const failure = {
-          code: 'EXECUTION_INTERRUPTED',
-          message:
-            'The API process stopped before this execution finished. Start a new execution.',
-        };
-
-        if (saga && saga.status === 'RUNNING') {
-          await sagaService.failSaga(context, executionId, failure);
+        if (!execution) {
+          continue;
         }
 
-        const final = await executionTransitions.transition(context, executionId, 'FAILED', {
-          updates: {
-            completedAt: now(),
-            currentNodeId: execution.currentNodeId ?? null,
-            error: failure,
-            output: {
-              compensation: {
-                status: 'NOT_REQUIRED',
-                requiredSteps: 0,
-                completedStepIds: [],
-                failedSteps: [],
-              },
+        try {
+          const entry = await recoverClaimedExecution(context, execution, claimId);
+          if (entry) {
+            recovered.push(entry);
+          }
+        } catch (error) {
+          const sanitized = sanitizeRecoveryError(error);
+          await executionRepository
+            .recordRecoveryFailure(context, executionId, {
+              claimId,
+              error: sanitized,
+              now: now(),
+            })
+            .catch(() => {});
+          await nodeExecutionRepository
+            .skipUnfinished(context, executionId, 'execution_interrupted')
+            .catch(() => {});
+          logger?.error?.(
+            {
+              tenantId,
+              executionId,
+              errorCode: sanitized.code,
+              errorMessage: sanitized.message,
             },
-            ...state,
-          },
-          nodeId: execution.currentNodeId,
-          reason: 'recovered after process restart',
-        });
-        recovered.push({ executionId, status: final.status });
+            'Execution recovery failed',
+          );
+          recovered.push({ executionId, status: 'RECOVERY_FAILED', error: sanitized });
+        }
       }
 
       if (recovered.length > 0) {
         logger?.warn?.(
           {
-            tenantId: requireTenantContext(context),
+            tenantId,
             recoveredExecutions: recovered.length,
+            failedRecoveries: recovered.filter((item) => item.status === 'RECOVERY_FAILED')
+              .length,
           },
           'Recovered interrupted executions after startup',
         );
@@ -608,6 +862,8 @@ export function createExecutionServiceForModels(models, options = {}) {
     registry,
     envConfig: {
       executionTimeoutMs: options.envConfig?.executionTimeoutMs ?? env.EXECUTION_TIMEOUT_MS,
+      recoveryClaimTtlMs:
+        options.envConfig?.recoveryClaimTtlMs ?? env.RECOVERY_CLAIM_TTL_MS,
     },
     limits: options.limits,
     logger: options.logger,

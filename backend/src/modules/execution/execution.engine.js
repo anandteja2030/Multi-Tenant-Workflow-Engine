@@ -149,7 +149,7 @@ export function createExecutionEngine({
       execution.workflowSnapshot.nodes.length,
     );
 
-    if (summary.failedSteps.length === 0) {
+    if (summary.failedSteps.length === 0 && (summary.uncertainSteps?.length ?? 0) === 0) {
       await sagaService.completeCompensation(context, executionId, summary);
       const finalExecution = await executionTransitions.transition(
         context,
