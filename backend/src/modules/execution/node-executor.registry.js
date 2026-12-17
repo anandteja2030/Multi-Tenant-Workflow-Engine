@@ -268,24 +268,15 @@ export function createNodeExecutorRegistry(options = {}) {
     }
 
     if (descriptor.action === 'http_request') {
+      const idempotencyScope = context.idempotencyScope ?? context.executionId;
       const result = await performHttpRequest(descriptor.config, {
         defaultTimeoutMs: httpDefaults.defaultTimeoutMs,
         deadlineAt: context.deadlineAt ?? null,
         idempotencyKey:
-          descriptor.config.idempotencyKey ?? `${context.executionId}:${nodeId}`,
+          descriptor.config.idempotencyKey ?? `${idempotencyScope}:${nodeId}`,
+        attemptNumber: context.attemptNumber ?? 1,
         fetchImpl,
-        sleep,
         now,
-        onRetry: (retry) =>
-          context.onTrace?.({
-            type: retry.phase === 'scheduled' ? 'RETRY_SCHEDULED' : 'RETRY_STARTED',
-            nodeId,
-            data: {
-              attempt: retry.attempt,
-              maxRetries: retry.maxRetries,
-              ...(retry.delayMs !== undefined ? { delayMs: retry.delayMs } : {}),
-            },
-          }),
       });
       return {
         output: {

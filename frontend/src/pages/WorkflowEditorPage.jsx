@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useParams } from 'react-router-dom';
 import ExecutionTracePanel from '../features/execution/ExecutionTracePanel.jsx';
+import DeadLetterPanel from '../features/execution/DeadLetterPanel.jsx';
 import ConfigPanel from '../features/workflows/canvas/ConfigPanel.jsx';
 import EditorToolbar from '../features/workflows/canvas/EditorToolbar.jsx';
 import NodePalette from '../features/workflows/canvas/NodePalette.jsx';
@@ -147,6 +148,7 @@ export default function WorkflowEditorPage() {
           >
             <ConfigPanel />
             <ExecutionTracePanel />
+            <DeadLetterPanel />
           </aside>
         </div>
       </div>

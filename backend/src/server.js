@@ -4,6 +4,7 @@ import { logger, redactSensitiveText } from './config/logger.js';
 import { connectDatabase, disconnectDatabase, getDatabase } from './db/connection.js';
 import { recoverInterruptedExecutionsForAllTenants } from './modules/execution/recovery.js';
 import { attachExecutionTraceGateway } from './modules/tracing/trace.gateway.js';
+import { createRetryScheduler } from './modules/reliability/retry.scheduler.js';
 
 if (!env.API_KEY_PEPPER) {
   logger.error(
@@ -21,6 +22,7 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 const app = createApp();
 let server = null;
 let traceGateway = null;
+let retryScheduler = null;
 let shuttingDown = false;
 
 async function start() {
@@ -64,12 +66,25 @@ async function start() {
     config: app.locals.traceConfig,
   });
 
+  retryScheduler = createRetryScheduler({
+    models: getDatabase().models,
+    getExecutionService: app.locals.getExecutionService,
+    logger,
+    config: {
+      pollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
+      batchSize: env.RETRY_SCHEDULER_BATCH_SIZE,
+      claimTtlMs: env.RETRY_CLAIM_TTL_MS,
+    },
+  });
+  retryScheduler.start();
+
   logger.info(
     {
       port: env.PORT,
       environment: env.NODE_ENV,
       database: env.MONGODB_DB_NAME,
       webSocketPath: traceGateway.path,
+      retryPollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
     },
     'API server is listening',
   );
@@ -90,6 +105,10 @@ async function shutdown(signal) {
   forceTimer.unref?.();
 
   try {
+    if (retryScheduler) {
+      await retryScheduler.stop();
+      retryScheduler = null;
+    }
     if (traceGateway) {
       await traceGateway.close();
       traceGateway = null;

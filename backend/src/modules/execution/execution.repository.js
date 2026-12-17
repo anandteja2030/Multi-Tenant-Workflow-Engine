@@ -28,6 +28,7 @@ const CREATE_FIELDS = [
   'activeLock',
   'idempotencyKey',
   'idempotencyHash',
+  'replayOfExecutionId',
   'input',
   'progress',
   'retry',

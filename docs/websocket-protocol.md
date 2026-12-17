@@ -114,8 +114,13 @@ Every server event has this envelope. Optional fields are omitted when empty.
 | `NODE_COMPLETED` | A node completed successfully. |
 | `NODE_FAILED` | A node failed. `data.error` has safe `code` and `message`. |
 | `NODE_SKIPPED` | A node was skipped. `data.skipReason` explains why. |
-| `RETRY_SCHEDULED` | HTTP task retry was scheduled. Includes `attempt`, `maxRetries`, and `delayMs`. |
-| `RETRY_STARTED` | A scheduled HTTP task retry started. |
+| `RETRY_SCHEDULED` | HTTP task retry was persisted and scheduled. Includes `attempt`, `maxAttempts`, `delayMs`, `failureCategory`, `retryStatus`, and a safe error summary. |
+| `RETRY_STARTED` | A claimed durable retry started. Includes attempt and max attempts. |
+| `RETRY_COMPLETED` | A retry attempt succeeded. |
+| `RETRY_EXHAUSTED` | Retry attempts or the total retry duration budget are exhausted. |
+| `DLQ_ITEM_CREATED` | A durable dead-letter record was created. Includes safe `dlqId`, status, failure category, and error summary. |
+| `DLQ_ITEM_REPLAYED` | A dead-letter replay finished and resolution metadata was persisted. Includes `dlqId`, `replayExecutionId`, and resolution type. |
+| `DLQ_ITEM_RESOLVED` | A dead-letter record was manually marked resolved. Includes safe `dlqId` and resolution type. |
 | `SAGA_COMPENSATION_STARTED` | Execution entered `COMPENSATING`. Includes required compensation count. |
 | `COMPENSATION_STARTED` | One Saga compensation step started. `nodeId` is the first failed step being compensated. |
 | `COMPENSATION_COMPLETED` | One compensation step succeeded. |
@@ -214,6 +219,10 @@ client -> { "type": "SUBSCRIBE", "protocolVersion": "v1", "executionId": "<id>" 
 
 ## Limitations
 
+- Retry and dead-letter updates are emitted after their MongoDB writes through
+  the same best-effort publisher. A missed event is recovered from the
+  execution and DLQ REST APIs. Full retry and DLQ behavior is documented in
+  [retries-and-dlq.md](retries-and-dlq.md).
 - Tickets, connection counts, rate counters, and the event publisher are in
   memory in the single API process. Multiple API instances would need shared
   state and a shared event bus, which is not part of this phase.

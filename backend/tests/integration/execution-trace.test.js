@@ -195,8 +195,10 @@ describe('Week 3 live WebSocket execution tracing', () => {
     routes.clear();
     await Promise.all([
       models.ApiKey.deleteMany({}),
+      models.DeadLetterRecord.deleteMany({}),
       models.ExecutionEvent.deleteMany({}),
       models.NodeExecution.deleteMany({}),
+      models.RetryTask.deleteMany({}),
       models.Saga.deleteMany({}),
       models.Workflow.deleteMany({}),
       models.WorkflowExecution.deleteMany({}),
@@ -230,6 +232,7 @@ describe('Week 3 live WebSocket execution tracing', () => {
     if (options.headers) config.headers = options.headers;
     if (options.body !== undefined) config.body = options.body;
     if (options.maxRetries !== undefined) config.maxRetries = options.maxRetries;
+    if (options.retryPolicy !== undefined) config.retryPolicy = options.retryPolicy;
     if (options.timeoutMs !== undefined) config.timeoutMs = options.timeoutMs;
     if (options.compensation) config.compensation = options.compensation;
     const serialized = JSON.stringify(config);
@@ -550,6 +553,92 @@ describe('Week 3 live WebSocket execution tracing', () => {
 
       const serialized = JSON.stringify(client.messages);
       for (const secret of [secretHeader, secretBody, rawKey, ticket, httpBase, 'X-Trace-Secret']) {
+        assert.equal(serialized.includes(secret), false, `Trace leaked ${secret}`);
+      }
+      await pendingStart;
+      await client.close();
+    });
+  });
+
+  it('emits durable retry and DLQ status notifications without leaking failure details', async () => {
+    let calls = 0;
+    const secretResponse = 'raw-upstream-dlq-secret';
+    routes.set('/trace-dlq-slow', () => {
+      calls += 1;
+      return {
+        status: 503,
+        delayMs: calls === 1 ? 200 : 20,
+        body: { secret: secretResponse },
+      };
+    });
+    const secretHeader = 'trace-dlq-secret-header';
+    const draft = linearDraft([
+      task(
+        'task-dlq',
+        'http_request',
+        httpConfig('/trace-dlq-slow', {
+          headers: { 'X-DLQ-Secret': secretHeader },
+          retryPolicy: {
+            maxAttempts: 2,
+            initialDelayMs: 50,
+            maxDelayMs: 50,
+            backoffMultiplier: 1,
+            jitterRatio: 0,
+            maxTotalRetryDurationMs: 5_000,
+          },
+        }),
+      ),
+    ]);
+    const workflow = await createWorkflow(contextA, 'trace-dlq', draft);
+    const rawKey = await issueKey(contextA);
+    const app = makeApp();
+
+    await withTraceServer(app, async ({ baseUrl, wsUrl }) => {
+      const pendingStart = startExecution(baseUrl, rawKey, workflow._id);
+      const executionId = await waitForExecutionId(workflow._id);
+      const { client, ticket } = await connectAndSubscribe({ wsUrl, baseUrl, rawKey, executionId });
+
+      const scheduled = await client.waitFor(
+        (message) => message.type === 'RETRY_SCHEDULED' && message.nodeId === 'task-dlq',
+      );
+      assert.equal(scheduled.status, 'RETRY_SCHEDULED');
+      assert.equal(scheduled.data.attempt, 2);
+      assert.equal(scheduled.data.failureCategory, 'RETRYABLE_HTTP_STATUS');
+
+      const started = await client.waitFor(
+        (message) => message.type === 'RETRY_STARTED' && message.nodeId === 'task-dlq',
+      );
+      assert.equal(started.data.attempt, 2);
+
+      const exhausted = await client.waitFor(
+        (message) => message.type === 'RETRY_EXHAUSTED' && message.nodeId === 'task-dlq',
+      );
+      assert.equal(exhausted.data.retryStatus, 'EXHAUSTED');
+
+      const created = await client.waitFor(
+        (message) => message.type === 'DLQ_ITEM_CREATED' && message.nodeId === 'task-dlq',
+      );
+      assert.equal(created.data.dlqStatus, 'OPEN');
+      assert.equal(created.data.failureCategory, 'RETRYABLE_HTTP_STATUS');
+      assert.equal(created.data.error.code, 'HTTP_TASK_FAILED');
+      assert.equal(typeof created.data.dlqId, 'string');
+
+      const failed = await client.waitFor(
+        (message) => message.type === 'EXECUTION_FAILED' && message.executionId === executionId,
+      );
+      assert.equal(failed.status, 'FAILED');
+
+      const storedDlq = await models.DeadLetterRecord.findOne({
+        tenantId: tenantA._id,
+        executionId,
+        nodeId: 'task-dlq',
+      })
+        .lean()
+        .exec();
+      assert.equal(storedDlq.dlqId, created.data.dlqId);
+
+      const serialized = JSON.stringify(client.messages);
+      for (const secret of [secretHeader, secretResponse, rawKey, ticket, httpBase]) {
         assert.equal(serialized.includes(secret), false, `Trace leaked ${secret}`);
       }
       await pendingStart;

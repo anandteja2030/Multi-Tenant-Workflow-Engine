@@ -70,9 +70,9 @@ export const openApiDocument = {
   openapi: '3.0.3',
   info: {
     title: 'Multi-Tenant Workflow Engine API',
-    version: '0.2.0',
+    version: '0.3.0',
     description:
-      'API for the multi-tenant workflow platform. Week 2 Tasks 1 and 2 add state-machine execution and Saga compensation. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
+      'API for the multi-tenant workflow platform. Week 3 adds live execution tracing, durable retry policies, and a tenant-scoped dead-letter queue. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
   },
   servers: [{ url: '/api/v1', description: 'Same-origin API base path' }],
   tags: [
@@ -82,6 +82,10 @@ export const openApiDocument = {
     {
       name: 'Executions',
       description: 'State-machine workflow executions, node details, history, and Saga state',
+    },
+    {
+      name: 'Dead letters',
+      description: 'Tenant-scoped dead-letter inspection, replay, and resolution',
     },
   ],
   paths: {
@@ -617,6 +621,185 @@ export const openApiDocument = {
         },
       },
     },
+    '/dlq': {
+      get: {
+        tags: ['Dead letters'],
+        summary: 'List dead-letter records for the verified tenant',
+        description:
+          'Requires dlq:read. Supports pagination, sorting, status filtering, executionId filtering, and failureCategory filtering. All records are tenant-scoped.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          ...listQueryParameters,
+          {
+            name: 'sort',
+            in: 'query',
+            schema: { type: 'string', enum: ['createdAt', '-createdAt', 'updatedAt', '-updatedAt'] },
+          },
+          {
+            name: 'status',
+            in: 'query',
+            schema: { type: 'string', enum: ['OPEN', 'REPLAYING', 'RESOLVED'] },
+          },
+          { name: 'executionId', in: 'query', schema: { type: 'string', maxLength: 128 } },
+          {
+            name: 'failureCategory',
+            in: 'query',
+            schema: {
+              type: 'string',
+              enum: [
+                'TRANSIENT_NETWORK',
+                'CONNECTION_TIMEOUT',
+                'RATE_LIMITED',
+                'RETRYABLE_HTTP_STATUS',
+                'PERMANENT_CLIENT_ERROR',
+                'INVALID_TASK_CONFIG',
+                'AUTH_FAILURE',
+                'SANDBOX_FAILURE',
+                'COMPENSATION_FAILURE',
+                'UNKNOWN',
+              ],
+            },
+          },
+        ],
+        responses: {
+          200: jsonResponse('Dead-letter records for the verified tenant.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/DeadLetter' } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/dlq/{dlqId}': {
+      get: {
+        tags: ['Dead letters'],
+        summary: 'Get one dead-letter record',
+        description: 'Requires dlq:read. Cross-tenant IDs return 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'dlqId', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+        ],
+        responses: {
+          200: jsonResponse('Dead-letter record.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/DeadLetter' } },
+          }),
+          404: errorResponse('Dead-letter record not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/dlq/{dlqId}/attempts': {
+      get: {
+        tags: ['Dead letters'],
+        summary: 'Inspect dead-letter attempt history',
+        description:
+          'Requires dlq:read. Returns sanitized attempt history and the original retry policy snapshot. Cross-tenant IDs return 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'dlqId', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+        ],
+        responses: {
+          200: jsonResponse('Attempt history and retry policy snapshot.', {
+            type: 'object',
+            properties: {
+              data: {
+                type: 'object',
+                properties: {
+                  dlqId: { type: 'string' },
+                  attempts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+                  retryPolicy: { type: 'object', additionalProperties: true },
+                },
+              },
+            },
+          }),
+          404: errorResponse('Dead-letter record not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/dlq/{dlqId}/replay': {
+      post: {
+        tags: ['Dead letters'],
+        summary: 'Replay an eligible dead-letter record',
+        description:
+          'Requires dlq:write. Re-validates the saved workflow draft and original snapshot, then starts a new execution with the normal execution idempotency key dlq:<dlqId> and normal Saga behavior. HTTP task Idempotency-Key values reuse the original execution scope. Replaying an UNCERTAIN outcome requires confirmUncertain: true. A repeated replay returns 200 with Idempotency-Replayed: true.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'dlqId', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { confirmUncertain: { type: 'boolean' } },
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        responses: {
+          200: jsonResponse('Replay execution was already created; idempotent result.', {
+            type: 'object',
+            properties: {
+              data: { type: 'object', additionalProperties: true },
+            },
+          }),
+          201: jsonResponse('Replay execution created.', {
+            type: 'object',
+            properties: {
+              data: { type: 'object', additionalProperties: true },
+            },
+          }),
+          404: errorResponse('Dead-letter record not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse('Dead-letter record is not eligible for replay.', 'CONFLICT'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/dlq/{dlqId}/resolve': {
+      post: {
+        tags: ['Dead letters'],
+        summary: 'Mark an open dead-letter record resolved',
+        description:
+          'Requires dlq:write. Marks an OPEN record RESOLVED with manual resolution metadata. Replaying a manually resolved record is rejected.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'dlqId', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { note: { type: 'string', maxLength: 500 } },
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        responses: {
+          200: jsonResponse('Dead-letter record resolved.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/DeadLetter' } },
+          }),
+          404: errorResponse('Dead-letter record not found for the verified tenant.', 'NOT_FOUND'),
+          409: errorResponse('Dead-letter record is not open for resolution.', 'CONFLICT'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -767,6 +950,8 @@ export const openApiDocument = {
                 'keys:write',
                 'executions:read',
                 'executions:write',
+                'dlq:read',
+                'dlq:write',
               ],
             },
           },
@@ -801,7 +986,7 @@ export const openApiDocument = {
           scopes: {
             type: 'array',
             minItems: 1,
-            maxItems: 6,
+            maxItems: 8,
             items: {
               type: 'string',
               enum: [
@@ -811,6 +996,8 @@ export const openApiDocument = {
                 'keys:write',
                 'executions:read',
                 'executions:write',
+                'dlq:read',
+                'dlq:write',
               ],
             },
           },
@@ -1009,6 +1196,54 @@ export const openApiDocument = {
           completedAt: { type: 'string', format: 'date-time', nullable: true },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      DeadLetter: {
+        type: 'object',
+        properties: {
+          dlqId: { type: 'string' },
+          executionId: { type: 'string' },
+          workflowId: { type: 'string' },
+          nodeId: { type: 'string' },
+          failureCategory: { type: 'string' },
+          error: {
+            type: 'object',
+            properties: {
+              code: { type: 'string' },
+              message: { type: 'string' },
+              statusCode: { type: 'integer', nullable: true },
+            },
+          },
+          attemptHistory: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                attempt: { type: 'integer', minimum: 1 },
+                status: { type: 'string', enum: ['FAILED', 'SUCCEEDED', 'UNCERTAIN'] },
+                failureCategory: { type: 'string', nullable: true },
+                error: { type: 'object', nullable: true, additionalProperties: true },
+                retryAfterMs: { type: 'integer', nullable: true },
+                startedAt: { type: 'string', format: 'date-time' },
+                completedAt: { type: 'string', format: 'date-time' },
+                durationMs: { type: 'number', minimum: 0 },
+              },
+            },
+          },
+          retryPolicy: { type: 'object', additionalProperties: true },
+          status: { type: 'string', enum: ['OPEN', 'REPLAYING', 'RESOLVED'] },
+          lastAttemptAt: { type: 'string', format: 'date-time' },
+          resolution: { type: 'object', nullable: true, additionalProperties: true },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      Pagination: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer' },
+          skip: { type: 'integer' },
+          total: { type: 'integer' },
         },
       },
     },

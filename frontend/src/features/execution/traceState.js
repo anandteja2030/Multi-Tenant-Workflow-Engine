@@ -3,6 +3,7 @@ export const TRACE_PROTOCOL_VERSION = 'v1';
 export const NODE_TRACE_LABELS = Object.freeze({
   PENDING: 'Pending',
   RUNNING: 'Running',
+  RETRY_SCHEDULED: 'Retry scheduled',
   COMPLETED: 'Completed',
   FAILED: 'Failed',
   SKIPPED: 'Skipped',
@@ -35,6 +36,15 @@ export function createInitialTraceState() {
     events: [],
     seenEventIds: {},
     durableHistory: [],
+    retry: {
+      nodeId: null,
+      attempt: null,
+      maxAttempts: null,
+      delayMs: null,
+      failureCategory: null,
+      status: null,
+    },
+    lastDeadLetter: null,
     lastHeartbeatAt: null,
     lastReconciledAt: null,
   };
@@ -81,6 +91,10 @@ function rememberEvent(state, event) {
           timestamp: event.timestamp ?? null,
           error: safeError(event.data?.error),
           skipReason: typeof event.data?.skipReason === 'string' ? event.data.skipReason : null,
+          failureCategory:
+            typeof event.data?.failureCategory === 'string' ? event.data.failureCategory : null,
+          dlqId: typeof event.data?.dlqId === 'string' ? event.data.dlqId : null,
+          dlqStatus: typeof event.data?.dlqStatus === 'string' ? event.data.dlqStatus : null,
         },
       ].slice(-MAX_EVENTS)
     : state.events;
@@ -203,7 +217,12 @@ export function applyTraceEvent(state, event) {
       }
       break;
     case 'NODE_FAILED':
-      if (event.nodeId) next.nodeStatuses = { ...next.nodeStatuses, [event.nodeId]: 'FAILED' };
+      if (event.nodeId) {
+        next.nodeStatuses = {
+          ...next.nodeStatuses,
+          [event.nodeId]: event.status === 'UNCERTAIN' ? 'UNCERTAIN' : 'FAILED',
+        };
+      }
       next.error =
         safeError(event.data?.error) ??
         (event.nodeId ? { message: 'The node failed.' } : next.error);
@@ -217,8 +236,65 @@ export function applyTraceEvent(state, event) {
       }
       break;
     case 'RETRY_SCHEDULED':
+      if (event.nodeId) {
+        next.nodeStatuses = { ...next.nodeStatuses, [event.nodeId]: 'RETRY_SCHEDULED' };
+      }
+      next.retry = {
+        ...next.retry,
+        nodeId: event.nodeId ?? next.retry.nodeId,
+        attempt: event.data?.attempt ?? next.retry.attempt,
+        maxAttempts: event.data?.maxAttempts ?? next.retry.maxAttempts,
+        delayMs: event.data?.delayMs ?? next.retry.delayMs,
+        failureCategory: event.data?.failureCategory ?? next.retry.failureCategory,
+        status: 'PENDING',
+      };
+      if (event.status === 'RETRY_SCHEDULED') next.executionStatus = 'WAITING';
+      break;
     case 'RETRY_STARTED':
       if (event.nodeId) next.nodeStatuses = { ...next.nodeStatuses, [event.nodeId]: 'RUNNING' };
+      next.retry = {
+        ...next.retry,
+        nodeId: event.nodeId ?? next.retry.nodeId,
+        attempt: event.data?.attempt ?? next.retry.attempt,
+        maxAttempts: event.data?.maxAttempts ?? next.retry.maxAttempts,
+        failureCategory: event.data?.failureCategory ?? next.retry.failureCategory,
+        status: 'RUNNING',
+      };
+      if (next.executionStatus === 'WAITING') next.executionStatus = 'RUNNING';
+      break;
+    case 'RETRY_COMPLETED':
+      next.retry = { ...next.retry, status: 'COMPLETED' };
+      break;
+    case 'RETRY_EXHAUSTED':
+      next.retry = { ...next.retry, status: 'EXHAUSTED' };
+      break;
+    case 'DLQ_ITEM_CREATED':
+      next.lastDeadLetter = {
+        dlqId: typeof event.data?.dlqId === 'string' ? event.data.dlqId : null,
+        nodeId: event.nodeId ?? null,
+        status: typeof event.data?.dlqStatus === 'string' ? event.data.dlqStatus : 'OPEN',
+        failureCategory:
+          typeof event.data?.failureCategory === 'string' ? event.data.failureCategory : null,
+        error: safeError(event.data?.error),
+        timestamp: event.timestamp ?? null,
+      };
+      break;
+    case 'DLQ_ITEM_REPLAYED':
+    case 'DLQ_ITEM_RESOLVED':
+      next.lastDeadLetter = {
+        ...(next.lastDeadLetter ?? { dlqId: null, nodeId: event.nodeId ?? null }),
+        dlqId: typeof event.data?.dlqId === 'string' ? event.data.dlqId : next.lastDeadLetter?.dlqId,
+        status: typeof event.data?.dlqStatus === 'string' ? event.data.dlqStatus : 'RESOLVED',
+        resolutionType:
+          typeof event.data?.resolutionType === 'string'
+            ? event.data.resolutionType
+            : next.lastDeadLetter?.resolutionType ?? null,
+        replayExecutionId:
+          typeof event.data?.replayExecutionId === 'string'
+            ? event.data.replayExecutionId
+            : next.lastDeadLetter?.replayExecutionId ?? null,
+        timestamp: event.timestamp ?? next.lastDeadLetter?.timestamp ?? null,
+      };
       break;
     case 'SAGA_COMPENSATION_STARTED':
       next.executionStatus = event.status ?? 'COMPENSATING';

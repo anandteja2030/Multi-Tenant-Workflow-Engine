@@ -237,4 +237,85 @@ describe('live execution trace state', () => {
     assert.equal(state.compensation.stepStates['task-1'], 'RUNNING');
     assert.equal(state.error.code, 'HTTP_TASK_FAILED');
   });
+
+  it('tracks retry status, uncertain nodes, and dead-letter events', () => {
+    let state = { ...createInitialTraceState(), executionId: 'exec-1' };
+
+    state = applyTraceEvent(state, event('retry-scheduled', 'RETRY_SCHEDULED', {
+      nodeId: 'task-1',
+      status: 'RETRY_SCHEDULED',
+      data: {
+        attempt: 2,
+        maxAttempts: 4,
+        delayMs: 250,
+        failureCategory: 'RETRYABLE_HTTP_STATUS',
+        retryStatus: 'PENDING',
+      },
+    }));
+    assert.equal(state.nodeStatuses['task-1'], 'RETRY_SCHEDULED');
+    assert.equal(state.executionStatus, 'WAITING');
+    assert.equal(state.retry.status, 'PENDING');
+    assert.equal(state.retry.attempt, 2);
+    assert.equal(state.retry.maxAttempts, 4);
+    assert.equal(state.retry.failureCategory, 'RETRYABLE_HTTP_STATUS');
+
+    state = applyTraceEvent(state, event('retry-started', 'RETRY_STARTED', {
+      nodeId: 'task-1',
+      status: 'RUNNING',
+      data: { attempt: 2, maxAttempts: 4, failureCategory: 'RETRYABLE_HTTP_STATUS' },
+    }));
+    assert.equal(state.nodeStatuses['task-1'], 'RUNNING');
+    assert.equal(state.executionStatus, 'RUNNING');
+    assert.equal(state.retry.status, 'RUNNING');
+
+    state = applyTraceEvent(state, event('retry-exhausted', 'RETRY_EXHAUSTED', {
+      nodeId: 'task-1',
+      status: 'FAILED',
+      data: {
+        attempt: 4,
+        maxAttempts: 4,
+        failureCategory: 'RETRYABLE_HTTP_STATUS',
+        retryStatus: 'EXHAUSTED',
+      },
+    }));
+    assert.equal(state.retry.status, 'EXHAUSTED');
+
+    state = applyTraceEvent(state, event('dlq-created', 'DLQ_ITEM_CREATED', {
+      nodeId: 'task-1',
+      status: 'FAILED',
+      data: {
+        dlqId: 'dlq-1',
+        dlqStatus: 'OPEN',
+        failureCategory: 'RETRYABLE_HTTP_STATUS',
+        error: { code: 'HTTP_TASK_FAILED', message: 'HTTP task failed with status 503.' },
+      },
+    }));
+    assert.equal(state.lastDeadLetter.dlqId, 'dlq-1');
+    assert.equal(state.lastDeadLetter.status, 'OPEN');
+    assert.equal(state.lastDeadLetter.failureCategory, 'RETRYABLE_HTTP_STATUS');
+    assert.equal(state.lastDeadLetter.error.code, 'HTTP_TASK_FAILED');
+
+    state = applyTraceEvent(state, event('dlq-replayed', 'DLQ_ITEM_REPLAYED', {
+      nodeId: 'task-1',
+      status: 'RESOLVED',
+      data: {
+        dlqId: 'dlq-1',
+        dlqStatus: 'RESOLVED',
+        replayExecutionId: 'exec-2',
+        resolutionType: 'REPLAY',
+      },
+    }));
+    assert.equal(state.lastDeadLetter.status, 'RESOLVED');
+    assert.equal(state.lastDeadLetter.replayExecutionId, 'exec-2');
+    assert.equal(state.lastDeadLetter.resolutionType, 'REPLAY');
+
+    state = applyTraceEvent(state, event('uncertain-node', 'NODE_FAILED', {
+      nodeId: 'task-2',
+      status: 'UNCERTAIN',
+      data: { error: { code: 'EXTERNAL_OUTCOME_UNKNOWN', message: 'Outcome unknown.' } },
+    }));
+    assert.equal(state.nodeStatuses['task-2'], 'UNCERTAIN');
+    assert.equal(state.error.code, 'EXTERNAL_OUTCOME_UNKNOWN');
+    assert.ok(state.events.some((item) => item.type === 'DLQ_ITEM_CREATED' && item.dlqId === 'dlq-1'));
+  });
 });

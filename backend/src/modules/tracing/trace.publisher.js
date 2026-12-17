@@ -4,10 +4,18 @@ import { TRACE_PROTOCOL_VERSION, TRACE_SERVER_EVENT_TYPES } from './trace.consta
 const ALLOWED_EVENT_TYPES = new Set(TRACE_SERVER_EVENT_TYPES);
 const ALLOWED_DATA_KEYS = new Set([
   'attempt',
+  'maxAttempts',
   'maxRetries',
   'delayMs',
   'durationMs',
   'retryCount',
+  'failureCategory',
+  'retryStatus',
+  'dlqId',
+  'dlqStatus',
+  'resolutionType',
+  'replayExecutionId',
+  'replayExecutionStatus',
   'requiredSteps',
   'completedSteps',
   'failedSteps',

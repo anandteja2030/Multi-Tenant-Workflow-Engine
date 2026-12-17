@@ -29,7 +29,10 @@ import { validateDraftGraph, validateWorkflowStructure } from '../workflows/grap
 import { createTenantRepository } from '../tenants/tenant.repository.js';
 import {
   CANCELLABLE_EXECUTION_STATUSES,
+  TERMINAL_EXECUTION_STATUSES,
 } from './execution.constants.js';
+import { createDeadLetterRepository } from '../reliability/dead-letter.repository.js';
+import { createRetryRepository } from '../reliability/retry.repository.js';
 
 function canonicalize(value) {
   if (Array.isArray(value)) {
@@ -136,6 +139,8 @@ export function createExecutionService({
   sagaRepository,
   workflowRepository,
   tenantRepository,
+  retryRepository,
+  deadLetterRepository,
   registry,
   tracePublisher,
   envConfig = {},
@@ -144,6 +149,7 @@ export function createExecutionService({
   now = () => new Date(),
   nowMs = () => Date.now(),
   sleep,
+  random = Math.random,
   idGenerator = randomUUID,
 }) {
   if (
@@ -153,6 +159,8 @@ export function createExecutionService({
     !sagaRepository ||
     !workflowRepository ||
     !tenantRepository ||
+    !retryRepository ||
+    !deadLetterRepository ||
     !registry
   ) {
     throw new TypeError('Execution service dependencies are required.');
@@ -160,6 +168,8 @@ export function createExecutionService({
 
   const executionTimeoutMs = envConfig.executionTimeoutMs ?? env.EXECUTION_TIMEOUT_MS;
   const recoveryClaimTtlMs = envConfig.recoveryClaimTtlMs ?? env.RECOVERY_CLAIM_TTL_MS;
+  const retryClaimTtlMs = envConfig.retryClaimTtlMs ?? env.RETRY_CLAIM_TTL_MS;
+  const autoDriveRetries = envConfig.autoDriveRetries ?? true;
   const executionTransitions = createExecutionTransitions({
     executionRepository,
     executionEventRepository,
@@ -182,9 +192,14 @@ export function createExecutionService({
     registry,
     logger,
     tracePublisher,
+    retryRepository,
+    deadLetterRepository,
     executionTimeoutMs,
+    retryClaimTtlMs,
     now,
     nowMs,
+    sleep,
+    random,
   });
 
   async function finalizeRecovery(context, executionId, claimId, error = null) {
@@ -665,7 +680,9 @@ export function createExecutionService({
         throw error;
       }
 
-      const finalExecution = await engine.execute(context, execution, prepared);
+      const finalExecution = await engine.execute(context, execution, prepared, {
+        driveRetries: autoDriveRetries,
+      });
 
       logger?.info?.(
         {
@@ -743,9 +760,10 @@ export function createExecutionService({
         reason: 'execution cancelled',
       });
 
+      await retryRepository.cancelForExecution(context, executionId);
       const unfinished = await nodeExecutionRepository.listByExecution(context, executionId);
       const unfinishedIds = unfinished
-        .filter((node) => ['PENDING', 'RUNNING'].includes(node.status))
+        .filter((node) => ['PENDING', 'RUNNING', 'RETRY_SCHEDULED'].includes(node.status))
         .map((node) => node.nodeId);
       await nodeExecutionRepository.skipUnfinished(context, executionId, 'execution_cancelled');
       await sagaService.cancelSaga(context, executionId);
@@ -765,6 +783,337 @@ export function createExecutionService({
     },
 
     /**
+     * Processes due durable retry records for one verified tenant. Expired
+     * claims become UNCERTAIN and move to the DLQ without repeating the
+     * external attempt. Due pending retries are claimed atomically before a
+     * single worker resumes the failed node.
+     */
+    async processDueRetries(context, options = {}) {
+      requireTenantContext(context);
+      const currentTime = options.now ?? now();
+      const limit =
+        Number.isInteger(options.limit) && options.limit > 0 && options.limit <= 100
+          ? options.limit
+          : 20;
+      const claimTtlMs =
+        Number.isInteger(options.claimTtlMs) && options.claimTtlMs >= 100
+          ? options.claimTtlMs
+          : retryClaimTtlMs;
+      const entries = [];
+
+      const expired = await retryRepository.findExpiredClaims(context, {
+        now: currentTime,
+        limit,
+      });
+      for (const retryRecord of expired) {
+        try {
+          const final = await engine.failExpiredRetryClaim(context, retryRecord);
+          if (final) {
+            entries.push({
+              retryId: retryRecord.retryId,
+              executionId: retryRecord.executionId,
+              nodeId: retryRecord.nodeId,
+              status: final.status ?? 'RETRY_UNCERTAIN',
+            });
+          }
+        } catch (error) {
+          const sanitized = sanitizeRecoveryError(error);
+          logger?.warn?.(
+            {
+              tenantId: requireTenantContext(context),
+              executionId: retryRecord.executionId,
+              errorCode: sanitized.code,
+            },
+            'Expired retry claim handling failed',
+          );
+          entries.push({
+            retryId: retryRecord.retryId,
+            executionId: retryRecord.executionId,
+            nodeId: retryRecord.nodeId,
+            status: 'RETRY_RECOVERY_FAILED',
+            error: sanitized,
+          });
+        }
+      }
+
+      for (let index = 0; index < limit; index += 1) {
+        const claimId = randomUUID();
+        const claimed = await retryRepository.claimDue(context, {
+          now: currentTime,
+          claimId,
+          claimExpiresAt: new Date(currentTime.getTime() + claimTtlMs),
+        });
+        if (!claimed) {
+          break;
+        }
+
+        try {
+          const execution = await executionRepository.findByExecutionId(
+            context,
+            claimed.executionId,
+          );
+          if (!execution || TERMINAL_EXECUTION_STATUSES.includes(execution.status)) {
+            await retryRepository.cancelForExecution(context, claimed.executionId);
+            entries.push({
+              retryId: claimed.retryId,
+              executionId: claimed.executionId,
+              nodeId: claimed.nodeId,
+              status: execution?.status ?? 'MISSING_EXECUTION',
+            });
+            continue;
+          }
+
+          const prepared = registry.prepareWorkflow(execution.workflowSnapshot.nodes);
+          const final = await engine.resumeRetry(context, execution, prepared, claimed, {
+            claimId,
+          });
+          entries.push({
+            retryId: claimed.retryId,
+            executionId: claimed.executionId,
+            nodeId: claimed.nodeId,
+            status: final.status,
+          });
+        } catch (error) {
+          const sanitized = sanitizeRecoveryError(error);
+          logger?.warn?.(
+            {
+              tenantId: requireTenantContext(context),
+              executionId: claimed.executionId,
+              nodeId: claimed.nodeId,
+              errorCode: sanitized.code,
+            },
+            'Scheduled retry execution failed',
+          );
+          entries.push({
+            retryId: claimed.retryId,
+            executionId: claimed.executionId,
+            nodeId: claimed.nodeId,
+            status: 'RETRY_FAILED',
+            error: sanitized,
+          });
+        }
+      }
+
+      return entries;
+    },
+
+    /**
+     * Replays an open dead-letter item as a new execution. The saved workflow
+     * draft and the original snapshot are validated again, the normal
+     * execution idempotency key is used, and HTTP task idempotency keys reuse
+     * the original execution scope. The normal Saga path still runs.
+     */
+    async replayDeadLetter(context, dlqId, input = {}, actor = {}) {
+      const tenantId = requireTenantContext(context);
+      const record = await deadLetterRepository.findByDlqId(context, dlqId);
+      if (!record) {
+        throw new NotFoundError('Dead-letter record not found.');
+      }
+
+      if (
+        record.status === 'RESOLVED' &&
+        record.resolution?.type === 'REPLAY' &&
+        record.resolution.replayExecutionId
+      ) {
+        const existing = await executionRepository.findByExecutionId(
+          context,
+          record.resolution.replayExecutionId,
+        );
+        if (existing) {
+          return { execution: existing, deadLetter: record, created: false };
+        }
+        throw new ConflictError('The replay execution is not available.');
+      }
+      if (record.status !== 'OPEN') {
+        throw new ConflictError('Dead-letter record is not open for replay.');
+      }
+      if (
+        (record.failureCategory === 'UNKNOWN' ||
+          record.error?.code === 'EXTERNAL_OUTCOME_UNKNOWN') &&
+        input.confirmUncertain !== true
+      ) {
+        throw new ConflictError(
+          'Replay of an uncertain external outcome requires confirmUncertain: true.',
+        );
+      }
+
+      const original = await executionRepository.findByExecutionId(context, record.executionId);
+      if (!original) {
+        throw new NotFoundError('Original execution not found.');
+      }
+      if (!['FAILED', 'COMPENSATED'].includes(original.status)) {
+        throw new ConflictError('Only terminal failed executions can be replayed.');
+      }
+
+      const tenant = await tenantRepository.findById(tenantId);
+      if (!tenant || tenant.status !== 'active') {
+        throw new UnauthorizedError('Authentication failed.');
+      }
+      const workflow = await workflowRepository.findById(context, original.workflowId);
+      if (!workflow) {
+        throw new NotFoundError('Workflow not found.');
+      }
+
+      const workflowValidation = validateDraftGraph(workflow.draft, limits);
+      if (!workflowValidation.valid) {
+        throw new ValidationError(
+          'Workflow draft validation failed.',
+          workflowValidation.issues,
+        );
+      }
+      const structure = validateWorkflowStructure(
+        original.workflowSnapshot.nodes,
+        original.workflowSnapshot.edges,
+      );
+      if (!structure.valid) {
+        throw new ValidationError('Workflow snapshot is not executable.', structure.issues);
+      }
+
+      let prepared;
+      try {
+        prepared = registry.prepareWorkflow(original.workflowSnapshot.nodes);
+      } catch (error) {
+        const message =
+          error instanceof NodeExecutionError
+            ? error.message
+            : 'Workflow task configuration is invalid.';
+        throw new ValidationError('Workflow task configuration is not executable.', [
+          {
+            code: error instanceof NodeExecutionError ? error.code : 'INVALID_NODE_CONFIGURATION',
+            field: 'config',
+            message,
+          },
+        ]);
+      }
+
+      const idempotencyKey = `dlq:${record.dlqId}`;
+      const idempotencyHash = sha256({
+        workflowId: String(workflow._id),
+        input: original.input ?? null,
+      });
+      const existing = await replayIdempotent(context, idempotencyKey, idempotencyHash);
+      if (existing) {
+        const claimed = await deadLetterRepository.claimReplay(context, record.dlqId, {
+          now: now(),
+          keyId: actor.keyId ?? null,
+        });
+        if (!claimed) {
+          const latest = await deadLetterRepository.findByDlqId(context, record.dlqId);
+          return { execution: existing, deadLetter: latest ?? record, created: false };
+        }
+        const finished = await deadLetterRepository.finishReplay(context, record.dlqId, {
+          replayExecutionId: existing.executionId,
+          replayStatus: existing.status,
+          resolvedAt: now(),
+          keyId: actor.keyId ?? null,
+        });
+        return { execution: existing, deadLetter: finished ?? claimed, created: false };
+      }
+
+      const claimed = await deadLetterRepository.claimReplay(context, record.dlqId, {
+        now: now(),
+        keyId: actor.keyId ?? null,
+      });
+      if (!claimed) {
+        throw new ConflictError('Dead-letter record is already being replayed.');
+      }
+
+      try {
+        const executionId = idGenerator();
+        let execution;
+        try {
+          execution = await executionRepository.create(context, {
+            executionId,
+            workflowId: workflow._id,
+            workflowRevision: original.workflowRevision,
+            workflowVersion: original.workflowVersion,
+            workflowSnapshotHash: original.workflowSnapshotHash,
+            workflowSnapshot: original.workflowSnapshot,
+            status: 'PENDING',
+            activeLock: workflow._id,
+            idempotencyKey,
+            idempotencyHash,
+            replayOfExecutionId: original.executionId,
+            input: original.input ?? null,
+            progress: {
+              totalNodes: original.workflowSnapshot.nodes.length,
+              completedNodes: 0,
+              skippedNodes: 0,
+              failedNodes: 0,
+              percent: 0,
+            },
+            retry: { totalRetries: 0 },
+          });
+        } catch (error) {
+          if (error instanceof ConflictError) {
+            throw new ActiveExecutionConflictError();
+          }
+          throw error;
+        }
+
+        try {
+          await nodeExecutionRepository.initializeForExecution(context, {
+            executionId,
+            workflowId: workflow._id,
+            nodes: original.workflowSnapshot.nodes,
+          });
+          await sagaService.createSaga(context, {
+            executionId,
+            workflowId: workflow._id,
+            startedAt: now(),
+          });
+        } catch (error) {
+          await executionTransitions
+            .transition(context, executionId, 'FAILED', {
+              updates: {
+                completedAt: now(),
+                error: {
+                  code: 'EXECUTION_BOOTSTRAP_FAILED',
+                  message: 'The execution could not be initialized.',
+                },
+              },
+              reason: 'replay bootstrap failed',
+            })
+            .catch(() => {});
+          throw error;
+        }
+
+        const finalExecution = await engine.execute(context, execution, prepared, {
+          driveRetries: autoDriveRetries,
+        });
+        const finished = await deadLetterRepository.finishReplay(context, record.dlqId, {
+          replayExecutionId: finalExecution.executionId,
+          replayStatus: finalExecution.status,
+          resolvedAt: now(),
+          keyId: actor.keyId ?? null,
+        });
+        tracePublisher?.publish({
+          tenantId,
+          executionId: record.executionId,
+          type: 'DLQ_ITEM_REPLAYED',
+          nodeId: record.nodeId,
+          status: finished?.status ?? 'RESOLVED',
+          data: {
+            dlqId: record.dlqId,
+            dlqStatus: finished?.status ?? 'RESOLVED',
+            failureCategory: record.failureCategory,
+            replayExecutionId: finalExecution.executionId,
+            replayExecutionStatus: finalExecution.status,
+            resolutionType: 'REPLAY',
+          },
+        });
+        return {
+          execution: finalExecution,
+          deadLetter: finished ?? claimed,
+          created: true,
+        };
+      } catch (error) {
+        await deadLetterRepository.releaseReplay(context, record.dlqId).catch(() => {});
+        throw error;
+      }
+    },
+
+    /**
      * Startup recovery for one tenant. Each active execution is claimed with an
      * atomic tenant-scoped update before work starts. Concurrent attempts skip
      * a record that is already claimed. Interrupted compensation resumes only
@@ -778,6 +1127,14 @@ export function createExecutionService({
 
       for (const candidate of active) {
         const executionId = candidate.executionId;
+        // A pending or live claimed retry is durable work owned by the retry
+        // scheduler. Do not mark that active execution as interrupted.
+        const activeRetries = await retryRepository
+          .findActiveForExecution(context, executionId)
+          .catch(() => []);
+        if (activeRetries.length > 0) {
+          continue;
+        }
         const claimId = randomUUID();
         const claimedAt = now();
         const expiresAt = new Date(claimedAt.getTime() + recoveryClaimTtlMs);
@@ -877,18 +1234,23 @@ export function createExecutionServiceForModels(models, options = {}) {
     sagaRepository: createSagaRepository(models),
     workflowRepository: options.workflowRepository ?? createWorkflowRepository(models),
     tenantRepository: options.tenantRepository ?? createTenantRepository(models),
+    retryRepository: createRetryRepository(models),
+    deadLetterRepository: createDeadLetterRepository(models),
     registry,
     tracePublisher: options.tracePublisher,
     envConfig: {
       executionTimeoutMs: options.envConfig?.executionTimeoutMs ?? env.EXECUTION_TIMEOUT_MS,
       recoveryClaimTtlMs:
         options.envConfig?.recoveryClaimTtlMs ?? env.RECOVERY_CLAIM_TTL_MS,
+      retryClaimTtlMs: options.envConfig?.retryClaimTtlMs ?? env.RETRY_CLAIM_TTL_MS,
+      autoDriveRetries: options.envConfig?.autoDriveRetries ?? true,
     },
     limits: options.limits,
     logger: options.logger,
     now,
     nowMs,
     sleep: options.sleep,
+    random: options.random,
     idGenerator: options.idGenerator,
   });
 }

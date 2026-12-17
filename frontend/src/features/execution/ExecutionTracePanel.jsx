@@ -40,6 +40,8 @@ export default function ExecutionTracePanel() {
     subscriptionError,
     connectionError,
     compensation,
+    retry,
+    lastDeadLetter,
     events,
     executions,
     isLoadingExecutions,
@@ -254,6 +256,29 @@ export default function ExecutionTracePanel() {
                   ) : null}
                 </div>
               )}
+
+              {retry.status ? (
+                <div className="trace-retry">
+                  <p className="trace-section__label">Retry status</p>
+                  <p className="trace-compensation__summary">
+                    Node <strong>{retry.nodeId}</strong> · attempt {retry.attempt ?? '—'}
+                    {retry.maxAttempts ? `/${retry.maxAttempts}` : ''} ·{' '}
+                    <strong>{retry.status}</strong>
+                    {retry.failureCategory ? ` · ${retry.failureCategory}` : ''}
+                  </p>
+                </div>
+              ) : null}
+
+              {lastDeadLetter ? (
+                <div className="trace-dlq">
+                  <p className="trace-section__label">Dead-letter status</p>
+                  <p className="trace-compensation__summary">
+                    Node <strong>{lastDeadLetter.nodeId ?? '—'}</strong> ·{' '}
+                    <strong>{lastDeadLetter.status}</strong>
+                    {lastDeadLetter.failureCategory ? ` · ${lastDeadLetter.failureCategory}` : ''}
+                  </p>
+                </div>
+              ) : null}
 
               {nodeStatusEntries.length > 0 ? (
                 <div className="trace-node-summary">

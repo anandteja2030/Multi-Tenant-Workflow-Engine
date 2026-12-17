@@ -40,6 +40,16 @@ const envSchema = z.object({
   // take it over after the process stopped during recovery.
   RECOVERY_CLAIM_TTL_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
 
+  // Bounded MongoDB-backed retry scheduler for the single API instance.
+  RETRY_CLAIM_TTL_MS: z.coerce.number().int().min(1_000).max(600_000).default(60_000),
+  RETRY_SCHEDULER_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(60_000)
+    .default(1_000),
+  RETRY_SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
+
   // Week 3 isolated transformation sandbox limits. These are hard caps
   // for the in-process Worker Thread execution environment. They are not a
   // security boundary against hostile code by themselves.

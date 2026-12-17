@@ -109,6 +109,10 @@ const workflowExecutionSchema = new Schema(
     activeLock: { type: Schema.Types.ObjectId },
     idempotencyKey: { type: String, trim: true, maxlength: 128, immutable: true },
     idempotencyHash: { type: String, match: [/^[a-f0-9]{64}$/, 'Invalid idempotency hash.'], immutable: true },
+    // Set only for a replay started from a dead-letter record. HTTP task
+    // idempotency keys reuse the original execution scope to reduce duplicate
+    // external effects when the external service honors Idempotency-Key.
+    replayOfExecutionId: { type: String, default: null, trim: true, maxlength: 128, immutable: true },
     currentNodeId: { type: String, default: null, trim: true },
     input: { type: Schema.Types.Mixed, default: null },
     output: { type: Schema.Types.Mixed, default: null },

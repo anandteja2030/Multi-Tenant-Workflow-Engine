@@ -5,18 +5,21 @@ multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
 **Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, and Week 3
-Tasks 1 and 2 complete.** The repository contains the tenant-isolated MongoDB
-foundation, the visual DAG workflow editor, secure tenant API middleware, the
-Node.js state-machine execution engine, Saga orchestration with compensation,
-the isolated transformation sandbox, and live WebSocket execution tracing.
-Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
-Change Streams, Week 3 Task 3, Week 4, distributed workers, and deployment
-preparation are not implemented.
+Tasks 1, 2, and 3 complete.** The repository contains the tenant-isolated
+MongoDB foundation, the visual DAG workflow editor, secure tenant API
+middleware, the Node.js state-machine execution engine, Saga orchestration with
+compensation, the isolated transformation sandbox, live WebSocket execution
+tracing, and durable configurable retries with a tenant-scoped dead-letter
+queue. Workflow publishing and immutable `workflowversions`, Week 2 Task 3
+MongoDB Change Streams, Week 4, distributed workers, and deployment preparation
+are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
 at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`. The live
 trace protocol is in [docs/websocket-protocol.md](docs/websocket-protocol.md).
+Retry policy, DLQ lifecycle, scheduling, and replay safety are documented in
+[docs/retries-and-dlq.md](docs/retries-and-dlq.md).
 
 ## Project overview
 
@@ -40,6 +43,10 @@ Week 1 delivers three working layers:
    nodes; safe HTTP tasks with bounded retries and timeouts; idempotency and
    duplicate-execution protection; reverse-order compensation with persisted
    attempts; and restart recovery.
+5. **Week 3 durable reliability layer (Tasks 3):** configurable per-task HTTP
+   retry policies with safe bounds and failure classification, persist-first
+   MongoDB retry scheduling with atomic tenant-scoped claims, a tenant-scoped
+   dead-letter queue with authorized replay, and WebSocket retry/DLQ events.
 
 Implemented and planned work are listed in separate sections below. Week 2 Task
 3 (MongoDB Change Streams) is deliberately not implemented.
@@ -185,11 +192,13 @@ or suspended-tenant keys fail with the same generic error.
 | `keys:write` | Create, rotate, and revoke keys for the tenant |
 | `executions:read` | Read executions, node details, state history, and Saga state for the tenant |
 | `executions:write` | Start executions and cancel PENDING or WAITING executions for the tenant |
+| `dlq:read` | List and inspect dead-letter records and attempt history for the tenant |
+| `dlq:write` | Replay or manually resolve dead-letter records for the tenant |
 
 New keys without an explicit scope list still get only `workflows:read` and
-`workflows:write`. Add `executions:read` and/or `executions:write` when a key
-needs execution access. The provisioning script creates keys with all six
-scopes unless `--scopes` is given.
+`workflows:write`. Add `executions:read`, `executions:write`, `dlq:read`, and/or
+`dlq:write` when a key needs execution or DLQ access. The provisioning script
+creates keys with all eight scopes unless `--scopes` is given.
 
 ### Key management endpoints
 
@@ -221,7 +230,7 @@ Tenant and key issuance use an internal script, not a public endpoint:
 npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant
 ```
 
-Optional flags: `--scopes workflows:read,workflows:write,keys:read,keys:write`
+Optional flags: `--scopes workflows:read,workflows:write,keys:read,keys:write,executions:read,executions:write,dlq:read,dlq:write`
 and `--expires-at 2027-01-01T00:00:00.000Z`. The script prints tenant metadata
 and the raw key once to stdout. Save the raw key immediately.
 
@@ -386,6 +395,43 @@ the matching MongoDB execution, node, history, or Saga writes. No event is
 broadcast to unrelated executions or tenants. Payloads never include API keys,
 tickets, raw input, HTTP headers, external responses, or node configuration.
 
+## Week 3 durable retries and dead-letter queue
+
+Week 3 Task 3 replaces the inline HTTP retry loop with one policy-driven CPU
+and durable retry path integrated with the existing execution state machine,
+Saga coordinator, and WebSocket tracing. Full details are in
+[docs/retries-and-dlq.md](docs/retries-and-dlq.md).
+
+- HTTP task nodes can set `data.config.retryPolicy` with maximum attempts,
+  initial and maximum delay, exponential backoff, optional jitter, maximum total
+  retry duration, retryable HTTP status codes, retryable network categories, and
+  non-retryable categories. All values are validated and bounded before an
+  execution starts. Legacy `maxRetries` and `retryBackoffMs` map into the same
+  policy.
+- Failures are classified as transient network, connection timeout, rate
+  limiting, retryable HTTP status, permanent client error, invalid task
+  configuration, authentication/authorization, sandbox, compensation, or
+  unknown. Only explicitly retryable categories are retried. HTTP `Retry-After`
+  is honored after clamping to policy bounds.
+- Retry records are persisted in MongoDB with tenant, execution, node, attempt,
+  next attempt time, policy snapshot, category, sanitized error, status, and
+  timestamps. A bounded MongoDB-backed scheduler polls due records, claims them
+  atomically per tenant, and resumes the failed node. Pending retries survive
+  restart; expired claims become uncertain and move to the DLQ instead of
+  repeating an external side effect.
+- Exhausted or permanent failures create tenant-scoped dead-letter records with
+  sanitized error summaries, attempt history, original policy, and resolution
+  metadata. `GET /api/v1/dlq`, `GET /api/v1/dlq/:dlqId`,
+  `GET /api/v1/dlq/:dlqId/attempts`, `POST /api/v1/dlq/:dlqId/replay`, and
+  `POST /api/v1/dlq/:dlqId/resolve` require `dlq:read` or `dlq:write`.
+- Replay validates the saved draft and original snapshot, uses the execution
+  idempotency key `dlq:<dlqId>`, reuses the original HTTP `Idempotency-Key`
+  scope, and runs through normal Saga behavior. Uncertain outcomes require
+  `confirmUncertain: true`.
+- The React editor includes a simple Dead-letter panel. The WebSocket trace adds
+  `RETRY_SCHEDULED`, `RETRY_STARTED`, `RETRY_COMPLETED`, `RETRY_EXHAUSTED`,
+  `DLQ_ITEM_CREATED`, `DLQ_ITEM_REPLAYED`, and `DLQ_ITEM_RESOLVED`.
+
 ### React live tracing and reconnect
 
 The workflow editor now has an **Execution trace** panel. It can start a run,
@@ -500,7 +546,7 @@ code is executed.
 
 | Action | Week 2 behavior |
 | --- | --- |
-| `http_request` | Real HTTP call with validated `http`/`https` URL, method allowlist, safe headers, JSON/text body, timeout, bounded retries, and `Idempotency-Key`. Response bodies are never stored or logged. |
+| `http_request` | Real HTTP call with validated `http`/`https` URL, method allowlist, safe headers, JSON/text body, timeout, configurable bounded durable retry policy, and `Idempotency-Key`. Response bodies are never stored or logged. |
 | `transform_data` | Safe metadata-only transform with an optional `note` of at most 500 characters, or an optional `script` that runs in an isolated Worker Thread sandbox. |
 | `delay` | Bounded wait from `0` to `5000` ms. |
 | `send_email` | Safe simulation placeholder because no paid email provider is approved. It records `{ simulated: true, recipientCount }` and does **not** send email. |
@@ -628,9 +674,11 @@ and interrupted records.
 - A partial unique index on `(tenantId, activeLock)` allows only one active
   execution per workflow. A concurrent duplicate returns HTTP 409
   `ACTIVE_EXECUTION_EXISTS`. Terminal states release the lock.
-- HTTP forward retries are bounded by `maxRetries` (0 to 3) and an overall
-  execution timeout (`EXECUTION_TIMEOUT_MS`). Compensation retries are bounded
-  to 0 to 2 per step. There are no infinite retry loops.
+- HTTP forward retries are bounded by the Week 3 retry policy (maximum 10
+  attempts, bounded delays, and a total retry budget) and an overall execution
+  timeout (`EXECUTION_TIMEOUT_MS`). Legacy `maxRetries` (0 to 3) still maps to
+  the same policy. Compensation retries are bounded to 0 to 2 per step. There
+  are no infinite retry loops.
 - **Delivery guarantee:** external side effects are **at most once attempted per
   flow, not exactly once**. Idempotency keys and `Idempotency-Key` headers
   reduce duplicate external effects, but a crash after a successful side effect
@@ -932,8 +980,11 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
 | `backend/.env` | `EXECUTION_TIMEOUT_MS` | Overall execution timeout in milliseconds; default `30000` (range 100 to 300000) |
 | `backend/.env` | `HTTP_TASK_TIMEOUT_MS` | Default per-attempt HTTP task timeout; default `5000` (range 100 to 60000) |
-| `backend/.env` | `HTTP_TASK_MAX_RETRIES` | Default bounded forward HTTP retries; default `0` (range 0 to 3) |
-| `backend/.env` | `HTTP_TASK_RETRY_BACKOFF_MS` | Default initial HTTP retry backoff; default `50` (range 0 to 5000) |
+| `backend/.env` | `HTTP_TASK_MAX_RETRIES` | Default legacy forward HTTP retries when a node has no policy; default `0` (range 0 to 3) |
+| `backend/.env` | `HTTP_TASK_RETRY_BACKOFF_MS` | Default legacy initial HTTP retry backoff; default `50` (range 0 to 5000) |
+| `backend/.env` | `RETRY_CLAIM_TTL_MS` | Retry claim lifetime before uncertain takeover; default `60000` (range 1000 to 600000) |
+| `backend/.env` | `RETRY_SCHEDULER_POLL_INTERVAL_MS` | MongoDB retry scheduler poll interval; default `1000` (range 100 to 60000) |
+| `backend/.env` | `RETRY_SCHEDULER_BATCH_SIZE` | Maximum due retries claimed per tenant per poll; default `20` (range 1 to 100) |
 | `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required; at least 32 characters |
 | `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
 | `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP limit window in milliseconds; default `60000` |
@@ -981,8 +1032,16 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
   recovery errors, and safe retry of a failed compensation. Integration tests
   use real temporary MongoDB and a real local HTTP server for external calls and
   compensation.
+- Week 3 Task 3 tests cover retry policy validation and bounds, exponential
+  backoff and jitter with deterministic clocks, retryable versus permanent
+  classification, `Retry-After` parsing and clamping, attempt persistence,
+  restart recovery, concurrent scheduler claims, retry exhaustion, DLQ
+  creation and tenant isolation, unauthorized replay, safe replay and
+  idempotency, Saga compensation after exhaustion, compensation failures,
+  uncertain external outcomes, and WebSocket retry/DLQ notifications.
 - Frontend tests run with Node's test runner against the pure validation,
-  transfer, layout, and Zustand store modules.
+  transfer, layout, Zustand store, and trace-state modules, including retry and
+  DLQ trace events.
 
 ## GitHub Actions CI
 
@@ -1022,6 +1081,11 @@ No secrets are needed. It uses no paid services.
   reads or `workflows:write` for saves.
 - **API returns 403 on execution routes:** the key needs `executions:read` for
   inspection or `executions:write` for starting and cancelling executions.
+- **API returns 403 on DLQ routes:** the key needs `dlq:read` to list or inspect
+  records, or `dlq:write` to replay or resolve them.
+- **DLQ replay returns 409:** the record is not open or is currently replaying,
+  or an execution is already active. An uncertain outcome also needs
+  `confirmUncertain: true`.
 - **Execution start returns 409:** `ACTIVE_EXECUTION_EXISTS` means another
   execution of the workflow is active; `CONFLICT` can mean an idempotency key
   was reused with different input or workflow.
@@ -1080,6 +1144,15 @@ No secrets are needed. It uses no paid services.
 - API-key rotation immediately revokes the replaced key; there is no timed
   overlap window.
 - No arbitrary user code runs on the server.
+- The retry scheduler is a single-instance MongoDB polling loop, not a
+  distributed queue. Scheduling happens at or after the due time, normally
+  within one poll interval; atomic claims and claim expiry prevent duplicate
+  claims but there is no priority queue or exact-time guarantee.
+- Pending retry durability depends on the shared MongoDB deployment. An expired
+  retry claim is recorded as uncertain and is never repeated automatically.
+- Dead-letter replay safety for external effects depends on the external
+  service honoring `Idempotency-Key`. Operators must confirm uncertain outcomes
+  before replay.
 - The frontend holds the API key in memory only. Refreshing the page clears it,
   and there is no human login or public admin UI.
 - The Render Free deployment is a demonstration target. It is not always on,
@@ -1098,10 +1171,10 @@ No secrets are needed. It uses no paid services.
 | Week 2 Task 3 (planned) | MongoDB Change Streams | Not started; await review and approval |
 | Week 3 Task 1 | Isolated Worker Thread transformation sandbox | **Complete** |
 | Week 3 Task 2 | Authenticated live WebSocket execution tracing and React canvas states | **Complete** |
-| Week 3 Task 3 (planned) | Later Week 3 work | Not started; await review and approval |
+| Week 3 Task 3 | Durable MongoDB retry scheduling, failure classification, tenant-scoped DLQ, authorized replay, retry/DLQ tracing, tests, docs | **Complete** |
 | Week 4+ (planned) | Distributed workers, queues, scheduled/webhook triggers, deployment, and later features | Not started |
 
-**Stop point:** Week 3 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
-Change Streams), Week 3 Task 3, Week 4, and deployment work are not started and
-need explicit approval. Preserve the approved architecture: no Redis, no paid
-services, no paid infrastructure, and no database per tenant.
+**Stop point:** Week 3 Tasks 1, 2, and 3 are complete. Week 2 Task 3 (MongoDB
+Change Streams), Week 4, and deployment work are not started and need explicit
+approval. Preserve the approved architecture: no Redis, no paid services, no
+paid infrastructure, and no database per tenant.

@@ -8,7 +8,7 @@
  *
  * Usage:
  *   API_KEY_PEPPER=... MONGODB_URI=... node scripts/provision-tenant.js \
- *     --name "Demo tenant" --slug demo-tenant [--scopes workflows:read,workflows:write]
+ *     --name "Demo tenant" --slug demo-tenant [--scopes workflows:read,workflows:write,dlq:read,dlq:write]
  */
 import { connectDatabase, disconnectDatabase, getDatabase } from '../src/db/connection.js';
 import { env } from '../src/config/env.js';

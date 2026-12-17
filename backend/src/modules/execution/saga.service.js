@@ -228,6 +228,23 @@ export function createSagaService({
       return saga;
     },
 
+    async markForwardStepUncertain(context, { executionId, nodeId, error, retryCount = 0 }) {
+      requireTenantContext(context);
+      const saga = await sagaRepository.updateStep(context, executionId, nodeId, {
+        status: 'UNCERTAIN',
+        error: { code: error.code, message: error.message },
+        retryCount,
+        completedAt: now(),
+        'compensation.status': 'NOT_REQUIRED',
+      });
+
+      if (!saga) {
+        throw new NotFoundError('Saga step not found.');
+      }
+
+      return saga;
+    },
+
     async completeSaga(context, executionId) {
       requireTenantContext(context);
       const summary = await refreshSummary(context, executionId);

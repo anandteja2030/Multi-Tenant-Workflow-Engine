@@ -726,3 +726,45 @@ review and approval.
   The synchronous `POST /executions` endpoint still runs the full workflow
   before returning; fast executions can finish before a live subscription
   arrives, and the snapshot plus durable REST reconcile show the final state.
+
+## 15. Week 3 Task 3 implementation note
+
+- Retry handling is one policy-driven path in the existing execution engine.
+  `backend/src/modules/execution/retry.policy.js` validates per-task policies
+  with hard bounds, classifies failures, parses and clamps HTTP `Retry-After`,
+  and computes exponential backoff with optional jitter and a total duration
+  budget. Legacy `maxRetries` and `retryBackoffMs` map into this policy. The
+  previous inline HTTP retry loop was removed from `http-task.js`, which now
+  performs one attempt and returns safe attempt metadata.
+- Durable retry state lives in `retrytasks` (tenant-leading indexes, atomic
+  `findOneAndUpdate` claims, claim expiry, attempt history, policy snapshot,
+  sanitized errors). `backend/src/modules/reliability/retry.scheduler.js` is a
+  bounded MongoDB polling scheduler, not a distributed queue. It starts with
+  the API server, stops on shutdown, processes active tenants separately, and
+  uses `RETRY_SCHEDULER_POLL_INTERVAL_MS`, `RETRY_SCHEDULER_BATCH_SIZE`, and
+  `RETRY_CLAIM_TTL_MS`.
+- A scheduled retry pauses the execution as `WAITING` and keeps the Saga step
+  running; no compensation occurs while a valid retry is pending. The engine
+  resumes from the failed node after a claim. Startup recovery does not fail a
+  retryable `WAITING` execution with an active retry record; the scheduler owns
+  it. Cancellation cancels pending retry records. Expired claims become
+  `UNCERTAIN` (`EXTERNAL_OUTCOME_UNKNOWN`), move to the DLQ, and follow the
+  existing failure and compensation path without repeating the call.
+- Exhausted or permanent failures create tenant-scoped `deadletterrecords` with
+  safe error summaries, attempt history, original policy, status, and
+  resolution metadata. No raw external responses, headers, bodies, URLs, or
+  secrets are stored. `backend/src/modules/reliability/dead-letter.*` exposes
+  `dlq:read` and `dlq:write` routes under `/api/v1/dlq`. Replay re-validates the
+  saved draft and snapshot, uses execution idempotency key `dlq:<dlqId>`, reuses
+  the original execution's HTTP `Idempotency-Key` scope, and runs through the
+  normal engine and Saga. Uncertain outcomes require explicit confirmation.
+- Retry and DLQ transitions publish the existing v1 WebSocket trace events
+  after durable writes. The React editor adds a small Dead-letter panel and
+  live retry/DLQ state. Full policy, classification, scheduling, replay, and
+  limitation details are in `docs/retries-and-dlq.md`.
+- Limitations: the scheduler is single-instance polling with no multi-instance
+  fan-out, priority queue, exact-time scheduling, or production distributed
+  queue guarantees. The synchronous start API can leave a retry to the
+  background scheduler after returning `WAITING`. Replay safety for external
+  effects depends on the external service honoring `Idempotency-Key`. No Redis,
+  Change Streams, Week 4 dashboard, or deployment work is added.

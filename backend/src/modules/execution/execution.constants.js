@@ -45,6 +45,7 @@ export const CANCELLABLE_EXECUTION_STATUSES = Object.freeze(['PENDING', 'WAITING
 export const NODE_EXECUTION_STATUSES = Object.freeze([
   'PENDING',
   'RUNNING',
+  'RETRY_SCHEDULED',
   'COMPLETED',
   'FAILED',
   'SKIPPED',

@@ -147,7 +147,7 @@ export function createNodeExecutionRepository(models) {
             {
               tenantId,
               executionId: normalizedExecutionId,
-              status: { $in: ['PENDING', 'RUNNING'] },
+              status: { $in: ['PENDING', 'RUNNING', 'RETRY_SCHEDULED'] },
             },
             {
               $set: {

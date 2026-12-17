@@ -38,4 +38,29 @@ export const executionApi = {
     const response = await apiClient.post(`/executions/${executionId}/trace-ticket`);
     return response.data;
   },
+
+  async listDeadLetters(params = {}) {
+    const response = await apiClient.get('/dlq', { params });
+    return response.data;
+  },
+
+  async getDeadLetter(dlqId) {
+    const response = await apiClient.get(`/dlq/${dlqId}`);
+    return response.data;
+  },
+
+  async getDeadLetterAttempts(dlqId) {
+    const response = await apiClient.get(`/dlq/${dlqId}/attempts`);
+    return response.data;
+  },
+
+  async replayDeadLetter(dlqId, body = {}) {
+    const response = await apiClient.post(`/dlq/${dlqId}/replay`, body);
+    return response.data;
+  },
+
+  async resolveDeadLetter(dlqId, body = {}) {
+    const response = await apiClient.post(`/dlq/${dlqId}/resolve`, body);
+    return response.data;
+  },
 };

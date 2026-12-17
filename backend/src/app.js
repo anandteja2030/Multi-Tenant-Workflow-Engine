@@ -27,6 +27,10 @@ import { createWorkflowRouter } from './modules/workflows/workflow.routes.js';
 import { createWorkflowService } from './modules/workflows/workflow.service.js';
 import { createTracePublisher } from './modules/tracing/trace.publisher.js';
 import { createTraceTicketService } from './modules/tracing/trace.ticket.service.js';
+import { createDeadLetterController } from './modules/reliability/dead-letter.controller.js';
+import { createDeadLetterRepository } from './modules/reliability/dead-letter.repository.js';
+import { createDeadLetterRouter } from './modules/reliability/dead-letter.routes.js';
+import { createDeadLetterService } from './modules/reliability/dead-letter.service.js';
 import { createDocsRouter } from './routes/docs.routes.js';
 import { livenessHandler, readinessHandler } from './routes/health.routes.js';
 import { AppError } from './shared/errors/index.js';
@@ -34,7 +38,12 @@ import { AppError } from './shared/errors/index.js';
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const frontendDistPath = resolve(currentDir, '../../frontend/dist');
 
-export function createApp({ apiKeyConfig, rateLimitConfig, traceConfig = {} } = {}) {
+export function createApp({
+  apiKeyConfig,
+  rateLimitConfig,
+  traceConfig = {},
+  executionConfig = {},
+} = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -159,6 +168,7 @@ export function createApp({ apiKeyConfig, rateLimitConfig, traceConfig = {} } = 
       executionService = createExecutionServiceForModels(getDatabase().models, {
         logger,
         tracePublisher,
+        envConfig: executionConfig,
       });
     }
     return executionService;
@@ -174,9 +184,26 @@ export function createApp({ apiKeyConfig, rateLimitConfig, traceConfig = {} } = 
     createExecutionRouter({ controller: executionController }),
   );
 
+  const getDeadLetterService = () =>
+    createDeadLetterService({
+      deadLetterRepository: createDeadLetterRepository(getDatabase().models),
+      executionService: getExecutionService(),
+      tracePublisher,
+    });
+  const deadLetterController = createDeadLetterController({
+    getService: getDeadLetterService,
+  });
+
+  app.use(
+    '/api/v1/dlq',
+    ...protectedMiddleware,
+    createDeadLetterRouter({ controller: deadLetterController }),
+  );
+
   app.locals.tracePublisher = tracePublisher;
   app.locals.traceTicketService = traceTicketService;
   app.locals.getExecutionService = getExecutionService;
+  app.locals.getDeadLetterService = getDeadLetterService;
   app.locals.traceConfig = traceConfig;
 
   // Serve the built React client from the same Express instance when present.
