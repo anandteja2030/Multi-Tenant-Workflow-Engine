@@ -25,6 +25,11 @@ import {
   KEY_ID_PATTERN,
   MIN_PEPPER_LENGTH,
 } from './identity.constants.js';
+import {
+  getPermissionsForRole,
+  normalizeRole,
+  ROLES,
+} from '../admin/rbac.js';
 
 function normalizeKeyId(keyId) {
   if (typeof keyId !== 'string') {
@@ -54,6 +59,7 @@ export function serializeApiKey(record) {
   return {
     keyId: record.keyId,
     prefix: record.prefix,
+    role: record.role ?? ROLES.TENANT_USER,
     scopes: Array.isArray(record.scopes) ? [...record.scopes] : [],
     status: computeStatus(record),
     expiresAt: record.expiresAt ?? null,
@@ -96,10 +102,17 @@ export function createApiKeyService({
   }
 
   return Object.freeze({
-    async createKey(context, input = {}) {
+    async createKey(context, input = {}, options = {}) {
       const tenantId = requireTenantContext(context);
       assertConfigured();
       const data = parseApiKeyInput(input);
+      let role;
+
+      try {
+        role = normalizeRole(options.role ?? ROLES.TENANT_USER);
+      } catch {
+        throw new ValidationError('Unsupported API key role.');
+      }
 
       const tenant = await tenantRepository.findById(tenantId);
 
@@ -118,6 +131,7 @@ export function createApiKeyService({
       const record = await repository.create(context, {
         keyId: material.keyId,
         prefix: material.prefix,
+        role,
         secretHash: material.secretHash,
         scopes,
         expiresAt,
@@ -125,7 +139,7 @@ export function createApiKeyService({
       });
 
       logger.info(
-        { tenantId, keyId: record.keyId, prefix: record.prefix, scopes, expiresAt },
+        { tenantId, keyId: record.keyId, prefix: record.prefix, role, scopes, expiresAt },
         'API key created',
       );
 
@@ -175,9 +189,13 @@ export function createApiKeyService({
         throw new UnauthorizedError(AUTH_FAILURE_MESSAGE);
       }
 
+      const role = normalizeRole(record.role ?? ROLES.TENANT_USER);
+
       return {
         keyId: record.keyId,
         tenantId: String(tenant._id),
+        role,
+        permissions: [...getPermissionsForRole(role)],
         scopes: Array.isArray(record.scopes) ? [...record.scopes] : [],
       };
     },
@@ -274,6 +292,7 @@ export function createApiKeyService({
       const created = await repository.create(context, {
         keyId: material.keyId,
         prefix: material.prefix,
+        role: existing.role ?? ROLES.TENANT_USER,
         secretHash: material.secretHash,
         scopes,
         expiresAt,

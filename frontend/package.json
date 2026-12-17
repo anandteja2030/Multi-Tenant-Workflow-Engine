@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/workflow-editor.test.js tests/execution-trace.test.js"
+    "test": "node --test tests/workflow-editor.test.js tests/execution-trace.test.js tests/admin-dashboard.test.js"
   },
   "dependencies": {
     "@xyflow/react": "^13.1.0",

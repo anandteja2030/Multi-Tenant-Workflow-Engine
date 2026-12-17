@@ -129,6 +129,7 @@ workflowSchema.index(
   { unique: true, name: 'uniq_workflow_tenant_slug' },
 );
 workflowSchema.index({ tenantId: 1, updatedAt: -1 }, { name: 'workflows_tenant_updated_at' });
+workflowSchema.index({ tenantId: 1, createdAt: -1 }, { name: 'workflows_tenant_created_at' });
 
 export function createWorkflowModel(connection) {
   return connection.model(WORKFLOW_MODEL_NAME, workflowSchema);

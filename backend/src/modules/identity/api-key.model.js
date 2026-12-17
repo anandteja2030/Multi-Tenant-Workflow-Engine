@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { ROLES, ROLE_VALUES } from '../admin/rbac.js';
 import { API_KEY_SCOPES, DEFAULT_API_KEY_SCOPES } from './identity.constants.js';
 
 export const API_KEY_MODEL_NAME = 'ApiKey';
@@ -30,6 +31,17 @@ const apiKeySchema = new Schema(
       type: Schema.Types.ObjectId,
       ref: 'Tenant',
       required: [true, 'tenantId is required.'],
+      immutable: true,
+    },
+    // Server-side role. Public key creation always creates tenant_user keys;
+    // privileged roles are issued only by the internal provisioning script.
+    role: {
+      type: String,
+      enum: {
+        values: ROLE_VALUES,
+        message: 'API key role is not supported.',
+      },
+      default: ROLES.TENANT_USER,
       immutable: true,
     },
     scopes: {

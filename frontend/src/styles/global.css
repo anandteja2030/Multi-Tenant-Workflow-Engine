@@ -184,6 +184,16 @@ main {
   background: var(--forest-deep);
 }
 
+.hero-link--secondary {
+  border-color: rgba(18, 61, 47, 0.4);
+  background: transparent;
+  color: var(--forest);
+}
+
+.hero-link--secondary:hover {
+  background: rgba(18, 61, 47, 0.08);
+}
+
 .hero-meta span {
   padding: 9px 13px;
   border: 1px solid var(--line);

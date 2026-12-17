@@ -31,6 +31,10 @@ import { createDeadLetterController } from './modules/reliability/dead-letter.co
 import { createDeadLetterRepository } from './modules/reliability/dead-letter.repository.js';
 import { createDeadLetterRouter } from './modules/reliability/dead-letter.routes.js';
 import { createDeadLetterService } from './modules/reliability/dead-letter.service.js';
+import { createAdminController } from './modules/admin/admin.controller.js';
+import { createAdminRouter } from './modules/admin/admin.routes.js';
+import { createAdminService } from './modules/admin/admin.service.js';
+import { createAnalyticsRepository } from './modules/admin/analytics.repository.js';
 import { createDocsRouter } from './routes/docs.routes.js';
 import { livenessHandler, readinessHandler } from './routes/health.routes.js';
 import { AppError } from './shared/errors/index.js';
@@ -200,10 +204,26 @@ export function createApp({
     createDeadLetterRouter({ controller: deadLetterController }),
   );
 
+  const getAdminService = () => {
+    const { models } = getDatabase();
+    return createAdminService({
+      analyticsRepository: createAnalyticsRepository(models),
+      tenantRepository: createTenantRepository(models),
+    });
+  };
+  const adminController = createAdminController({ getService: getAdminService });
+
+  app.use(
+    '/api/v1/admin',
+    ...protectedMiddleware,
+    createAdminRouter({ controller: adminController }),
+  );
+
   app.locals.tracePublisher = tracePublisher;
   app.locals.traceTicketService = traceTicketService;
   app.locals.getExecutionService = getExecutionService;
   app.locals.getDeadLetterService = getDeadLetterService;
+  app.locals.getAdminService = getAdminService;
   app.locals.traceConfig = traceConfig;
 
   // Serve the built React client from the same Express instance when present.

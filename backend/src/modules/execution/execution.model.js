@@ -174,6 +174,10 @@ workflowExecutionSchema.index(
   { tenantId: 1, createdAt: -1 },
   { name: 'executions_tenant_created_at' },
 );
+workflowExecutionSchema.index(
+  { tenantId: 1, status: 1, createdAt: -1 },
+  { name: 'executions_tenant_status_created_at' },
+);
 
 const nodeErrorSchema = new Schema(
   {
@@ -238,6 +242,14 @@ nodeExecutionSchema.index(
 nodeExecutionSchema.index(
   { tenantId: 1, workflowId: 1, createdAt: -1 },
   { name: 'node_executions_tenant_workflow_created_at' },
+);
+nodeExecutionSchema.index(
+  { tenantId: 1, status: 1, createdAt: -1 },
+  { name: 'node_executions_tenant_status_created_at' },
+);
+nodeExecutionSchema.index(
+  { tenantId: 1, createdAt: -1 },
+  { name: 'node_executions_tenant_created_at' },
 );
 
 const executionEventSchema = new Schema(
@@ -397,6 +409,10 @@ sagaSchema.index(
 sagaSchema.index(
   { tenantId: 1, status: 1, updatedAt: -1 },
   { name: 'sagas_tenant_status_updated_at' },
+);
+sagaSchema.index(
+  { tenantId: 1, updatedAt: -1 },
+  { name: 'sagas_tenant_updated_at' },
 );
 
 export function createWorkflowExecutionModel(connection) {

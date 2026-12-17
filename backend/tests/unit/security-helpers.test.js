@@ -58,6 +58,11 @@ describe('security logging and helpers', () => {
     assert.ok(paths.includes('/dlq/{dlqId}/attempts'));
     assert.ok(paths.includes('/dlq/{dlqId}/replay'));
     assert.ok(paths.includes('/dlq/{dlqId}/resolve'));
+    assert.ok(paths.includes('/admin/me'));
+    assert.ok(paths.includes('/admin/dashboard/overview'));
+    assert.ok(paths.includes('/admin/dashboard/failures'));
+    assert.ok(paths.includes('/admin/platform/overview'));
+    assert.ok(paths.includes('/admin/platform/tenants'));
     assert.ok(paths.includes('/health'));
     assert.ok(paths.includes('/ready'));
     assert.equal(openApiDocument.components.securitySchemes.bearerAuth.scheme, 'bearer');

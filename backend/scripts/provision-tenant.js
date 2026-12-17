@@ -8,7 +8,10 @@
  *
  * Usage:
  *   API_KEY_PEPPER=... MONGODB_URI=... node scripts/provision-tenant.js \
- *     --name "Demo tenant" --slug demo-tenant [--scopes workflows:read,workflows:write,dlq:read,dlq:write]
+ *     --name "Demo tenant" --slug demo-tenant [--role tenant_user|tenant_admin|platform_admin]
+ *     [--scopes workflows:read,workflows:write,dlq:read,dlq:write]
+ *
+ * Privileged roles are intentionally never accepted by the public API-key API.
  */
 import { connectDatabase, disconnectDatabase, getDatabase } from '../src/db/connection.js';
 import { env } from '../src/config/env.js';
@@ -16,6 +19,7 @@ import { createVerifiedTenantContext } from '../src/db/tenant-context.js';
 import { createApiKeyRepository } from '../src/modules/identity/api-key.repository.js';
 import { createApiKeyService } from '../src/modules/identity/api-key.service.js';
 import { API_KEY_SCOPES } from '../src/modules/identity/identity.constants.js';
+import { normalizeRole, ROLE_VALUES, ROLES } from '../src/modules/admin/rbac.js';
 import { createTenantRepository } from '../src/modules/tenants/tenant.repository.js';
 
 const TENANT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -45,6 +49,12 @@ async function main() {
   const slug = (readOption(args, 'slug') ?? 'demo-tenant').trim().toLowerCase();
   const scopes = parseScopes(readOption(args, 'scopes'));
   const expiresAt = readOption(args, 'expires-at');
+  const rawRole = readOption(args, 'role') ?? ROLES.TENANT_USER;
+
+  if (!ROLE_VALUES.includes(rawRole)) {
+    throw new Error(`Role must be one of: ${ROLE_VALUES.join(', ')}.`);
+  }
+  const role = normalizeRole(rawRole);
 
   if (name.length < 2) {
     throw new Error('Tenant name must be at least 2 characters.');
@@ -81,15 +91,20 @@ async function main() {
       pepperVersion: env.API_KEY_PEPPER_VERSION,
     });
 
-    const { key, rawKey } = await service.createKey(context, {
-      scopes,
-      ...(expiresAt ? { expiresAt } : {}),
-    });
+    const { key, rawKey } = await service.createKey(
+      context,
+      {
+        scopes,
+        ...(expiresAt ? { expiresAt } : {}),
+      },
+      { role },
+    );
 
     console.log('Tenant provisioned.');
     console.log(`Tenant ID: ${String(tenant._id)}`);
     console.log(`Key ID: ${key.keyId}`);
     console.log(`Prefix: ${key.prefix}`);
+    console.log(`Role: ${key.role}`);
     console.log(`Scopes: ${key.scopes.join(', ')}`);
     console.log(`API key (shown once, save it now): ${rawKey}`);
   } finally {

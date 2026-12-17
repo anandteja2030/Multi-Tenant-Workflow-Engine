@@ -61,6 +61,8 @@ export function createAuthenticationMiddleware({ getApiKeyService }) {
       request.auth = Object.freeze({
         keyId: verified.keyId,
         tenantId: verified.tenantId,
+        role: verified.role,
+        permissions: Object.freeze([...(verified.permissions ?? [])]),
         scopes: Object.freeze([...verified.scopes]),
       });
       request.tenant = Object.freeze({ id: verified.tenantId });
@@ -149,6 +151,27 @@ export function requireScope(requiredScope) {
     const scopes = request.auth?.scopes;
 
     if (!Array.isArray(scopes) || !scopes.includes(requiredScope)) {
+      next(new ForbiddenError());
+      return;
+    }
+
+    next();
+  };
+}
+
+/**
+ * Permission authorization. Permissions are computed on the server from the
+ * verified API-key role, never from a client header, query value, or body.
+ */
+export function requirePermission(requiredPermission) {
+  if (typeof requiredPermission !== 'string' || requiredPermission.length === 0) {
+    throw new TypeError('A required permission is needed.');
+  }
+
+  return function permissionMiddleware(request, _response, next) {
+    const permissions = request.auth?.permissions;
+
+    if (!Array.isArray(permissions) || !permissions.includes(requiredPermission)) {
       next(new ForbiddenError());
       return;
     }

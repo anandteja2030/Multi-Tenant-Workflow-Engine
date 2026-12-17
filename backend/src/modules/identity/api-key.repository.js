@@ -6,11 +6,12 @@ import {
   runDatabaseOperation,
 } from '../../db/repository-utils.js';
 import { ValidationError } from '../../shared/errors/index.js';
+import { normalizeRole, ROLES } from '../admin/rbac.js';
 import { KEY_ID_PATTERN } from './identity.constants.js';
 
-const CREATE_FIELDS = ['keyId', 'prefix', 'secretHash', 'scopes', 'expiresAt', 'pepperVersion'];
+const CREATE_FIELDS = ['keyId', 'prefix', 'secretHash', 'scopes', 'expiresAt', 'pepperVersion', 'role'];
 const SAFE_FIELDS =
-  'keyId prefix scopes expiresAt revokedAt lastUsedAt pepperVersion createdAt updatedAt';
+  'keyId prefix role scopes expiresAt revokedAt lastUsedAt pepperVersion createdAt updatedAt';
 
 function normalizeKeyId(keyId) {
   if (typeof keyId !== 'string') {
@@ -29,6 +30,7 @@ function toSafeRecord(document) {
   return {
     keyId: document.keyId,
     prefix: document.prefix,
+    role: document.role ?? ROLES.TENANT_USER,
     scopes: Array.isArray(document.scopes) ? [...document.scopes] : [],
     expiresAt: document.expiresAt ?? null,
     revokedAt: document.revokedAt ?? null,
@@ -75,6 +77,7 @@ export function createApiKeyRepository(models) {
       return runDatabaseOperation(async () => {
         const document = await ApiKey.create({
           ...safeData,
+          role: normalizeRole(safeData.role),
           tenantId,
           revokedAt: null,
           lastUsedAt: null,

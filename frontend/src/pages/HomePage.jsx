@@ -43,7 +43,7 @@ export default function HomePage() {
         </a>
         <span className="phase-pill">
           <span className="phase-dot" aria-hidden="true" />
-          Week 1 complete
+          Week 4 dashboard added
         </span>
       </header>
 
@@ -58,14 +58,18 @@ export default function HomePage() {
             <span>built in clear layers.</span>
           </h1>
           <p className="hero-copy">
-            Week 1 delivers the tenant-isolated MongoDB foundation, a visual workflow editor, and
-            a secure API gateway. Workflow execution and the saga engine are planned for later
-            weeks.
+            Weeks 1 to 3 deliver tenant isolation, a visual workflow editor, a secure API, the Saga
+            execution engine, live tracing, durable retries, and a dead-letter queue. Week 4 adds
+            an administration dashboard with tenant quotas, failure heatmaps, and
+            execution-processing latency.
           </p>
           <div className="hero-meta" aria-label="Project status">
             <span>Project 1 · Enterprise assignment</span>
             <Link className="hero-link" to="/workflows/editor">
               Open workflow editor
+            </Link>
+            <Link className="hero-link hero-link--secondary" to="/admin">
+              Open admin dashboard
             </Link>
           </div>
         </section>
@@ -76,7 +80,7 @@ export default function HomePage() {
               <p className="section-kicker">Week 1 delivered</p>
               <h2 id="week-one-heading">Foundation scope</h2>
             </div>
-            <p className="section-note">All three tasks complete. Week 2 not started.</p>
+            <p className="section-note">Weeks 1 to 3 complete. Additions continue in the admin dashboard.</p>
           </div>
 
           <div className="card-grid">
@@ -110,7 +114,7 @@ export default function HomePage() {
 
       <footer className="site-footer">
         <span>Workflow Engine · v0.1.0</span>
-        <span>Week 1 complete · Workflow execution is not implemented yet</span>
+        <span>Week 4 Task 1 · Administration dashboard with real MongoDB analytics</span>
       </footer>
     </div>
   );

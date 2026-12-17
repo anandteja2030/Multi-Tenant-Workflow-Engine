@@ -125,6 +125,14 @@ retryTaskSchema.index(
   { tenantId: 1, executionId: 1, status: 1 },
   { name: 'retry_tasks_tenant_execution_status' },
 );
+retryTaskSchema.index(
+  { tenantId: 1, createdAt: -1 },
+  { name: 'retry_tasks_tenant_created_at' },
+);
+retryTaskSchema.index(
+  { tenantId: 1, status: 1, lastAttemptAt: -1 },
+  { name: 'retry_tasks_tenant_status_last_attempt' },
+);
 
 const resolutionSchema = new Schema(
   {
@@ -195,6 +203,10 @@ deadLetterRecordSchema.index(
 deadLetterRecordSchema.index(
   { tenantId: 1, executionId: 1, createdAt: -1 },
   { name: 'dlq_tenant_execution_created_at' },
+);
+deadLetterRecordSchema.index(
+  { tenantId: 1, createdAt: -1 },
+  { name: 'dlq_tenant_created_at' },
 );
 
 export function createRetryTaskModel(connection) {

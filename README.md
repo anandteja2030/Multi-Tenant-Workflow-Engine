@@ -4,22 +4,26 @@ Project 1 of the enterprise web development assignment. The product target is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, and Week 3
-Tasks 1, 2, and 3 complete.** The repository contains the tenant-isolated
-MongoDB foundation, the visual DAG workflow editor, secure tenant API
-middleware, the Node.js state-machine execution engine, Saga orchestration with
-compensation, the isolated transformation sandbox, live WebSocket execution
-tracing, and durable configurable retries with a tenant-scoped dead-letter
-queue. Workflow publishing and immutable `workflowversions`, Week 2 Task 3
-MongoDB Change Streams, Week 4, distributed workers, and deployment preparation
-are not implemented.
+**Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, Week 3
+Tasks 1, 2, and 3 complete, and Week 4 Task 1 complete.** The repository
+contains the tenant-isolated MongoDB foundation, the visual DAG workflow editor,
+secure tenant API middleware, the Node.js state-machine execution engine, Saga
+orchestration with compensation, the isolated transformation sandbox, live
+WebSocket execution tracing, durable configurable retries with a tenant-scoped
+dead-letter queue, and a role-based administration dashboard with tenant
+quotas, failure heatmaps, and execution-processing latency analytics.
+Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
+Change Streams, Week 4 Tasks 2 and 3, distributed workers, and deployment
+preparation are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
 at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`. The live
 trace protocol is in [docs/websocket-protocol.md](docs/websocket-protocol.md).
 Retry policy, DLQ lifecycle, scheduling, and replay safety are documented in
-[docs/retries-and-dlq.md](docs/retries-and-dlq.md).
+[docs/retries-and-dlq.md](docs/retries-and-dlq.md). Administrator roles,
+quotas, metrics, analytics endpoints, and dashboard behavior are documented in
+[docs/admin-dashboard.md](docs/admin-dashboard.md).
 
 ## Project overview
 
@@ -47,6 +51,11 @@ Week 1 delivers three working layers:
    retry policies with safe bounds and failure classification, persist-first
    MongoDB retry scheduling with atomic tenant-scoped claims, a tenant-scoped
    dead-letter queue with authorized replay, and WebSocket retry/DLQ events.
+6. **Week 4 Task 1 administration and analytics:** explicit `tenant_user`,
+   `tenant_admin`, and `platform_admin` roles with backend-enforced
+   permissions, tenant quota configuration and live usage, bounded UTC failure
+   heatmaps, exact latency summaries, paginated sanitized failures, and a
+   responsive React dashboard at `/admin`.
 
 Implemented and planned work are listed in separate sections below. Week 2 Task
 3 (MongoDB Change Streams) is deliberately not implemented.
@@ -93,13 +102,15 @@ The database name is `workflow_engine`. Collections:
 
 ```text
 workflow_engine
-├── tenants             # global control records (no tenantId)
+├── tenants             # global control records (no tenantId), including quota limits
 ├── workflows           # tenant-owned drafts and metadata
-├── apikeys             # tenant-owned API-key records (HMAC hash only)
+├── apikeys             # tenant-owned API-key records (HMAC hash only, plus server-side role)
 ├── workflowexecutions  # tenant-owned execution state and immutable draft snapshot
 ├── nodeexecutions      # tenant-owned per-node execution results
 ├── executionevents     # tenant-owned state transition history
-└── sagas               # tenant-owned Saga progress, forward steps, and compensation attempts
+├── sagas               # tenant-owned Saga progress, forward steps, and compensation attempts
+├── retrytasks          # tenant-owned durable retry records
+└── deadletterrecords   # tenant-owned dead-letter records
 ```
 
 `workflowversions` is still planned and is not implemented. Week 2 executions
@@ -125,6 +136,12 @@ database is created per tenant.
 | `executionevents` | `{ tenantId: 1, executionId: 1, createdAt: 1 }`, `{ tenantId: 1, workflowId: 1, createdAt: -1 }` | Tenant-scoped state history |
 | `sagas` | `{ tenantId: 1, sagaId: 1 }`, `{ tenantId: 1, workflowExecutionId: 1 }` | Unique Saga lookups inside one tenant |
 | `sagas` | `{ tenantId: 1, status: 1, updatedAt: -1 }` | Tenant-scoped Saga listing and recovery |
+| `tenants` | `{ createdAt: 1 }` | Platform tenant pagination |
+| `workflows` | `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped workflow analytics |
+| `workflowexecutions` | `{ tenantId: 1, status: 1, createdAt: -1 }` | Status/date analytics and platform queries through tenant-ID `$in` |
+| `nodeexecutions` | `{ tenantId: 1, createdAt: -1 }` | Node failure and duration analytics |
+| `retrytasks` | `{ tenantId: 1, createdAt: -1 }`, `{ tenantId: 1, status: 1, lastAttemptAt: -1 }` | Retry analytics, exhaustion, and scheduler waits |
+| `deadletterrecords` | `{ tenantId: 1, createdAt: -1 }` | DLQ growth and recent DLQ analytics |
 
 All tenant-owned collection indexes begin with `tenantId`. Tenant-owned queries
 include the verified `tenantId` in every filter, count, update, and delete.
@@ -197,8 +214,30 @@ or suspended-tenant keys fail with the same generic error.
 
 New keys without an explicit scope list still get only `workflows:read` and
 `workflows:write`. Add `executions:read`, `executions:write`, `dlq:read`, and/or
-`dlq:write` when a key needs execution or DLQ access. The provisioning script
-creates keys with all eight scopes unless `--scopes` is given.
+`dlq:write` when a key needs execution or DLQ access. Scopes and roles are
+separate: scopes control normal tenant operations, while roles control admin
+analytics.
+
+### Roles and analytics permissions
+
+API-key records now include a server-side `role`. Missing roles on older keys
+resolve to `tenant_user`. Permissions are derived from the stored role on every
+request; a client-supplied role is never trusted.
+
+| Role | Permissions | Access |
+| --- | --- | --- |
+| `tenant_user` | None | Ordinary tenant API key; existing scope checks apply; no dashboard access |
+| `tenant_admin` | `analytics:tenant:read` | One tenant only: quotas, failures, latency, and paginated failures |
+| `platform_admin` | `analytics:tenant:read`, `analytics:platform:read` | Verified tenant view plus platform metrics and all-tenant quota rows |
+
+- Public `POST /api/v1/api-keys` always creates `tenant_user` keys and rejects
+  `role` with HTTP 422. Rotation preserves the existing role but cannot change
+  it.
+- Platform-admin permission is never granted to ordinary tenant API keys.
+- Privileged roles are issued only by internal provisioning with
+  `createKey(context, input, { role })`, for example:
+  `npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant --role tenant_admin`
+  or `--role platform_admin`.
 
 ### Key management endpoints
 
@@ -230,9 +269,12 @@ Tenant and key issuance use an internal script, not a public endpoint:
 npm run provision --workspace backend -- --name "Demo tenant" --slug demo-tenant
 ```
 
-Optional flags: `--scopes workflows:read,workflows:write,keys:read,keys:write,executions:read,executions:write,dlq:read,dlq:write`
-and `--expires-at 2027-01-01T00:00:00.000Z`. The script prints tenant metadata
-and the raw key once to stdout. Save the raw key immediately.
+Optional flags:
+`--scopes workflows:read,workflows:write,keys:read,keys:write,executions:read,executions:write,dlq:read,dlq:write`,
+`--role tenant_user|tenant_admin|platform_admin`, and
+`--expires-at 2027-01-01T00:00:00.000Z`. The script prints tenant metadata and
+the raw key once to stdout. Save the raw key immediately. Privileged roles are
+not available through the public API.
 
 ## Rate limiting
 
@@ -463,6 +505,51 @@ the single API process. No Change Streams, queues, Redis, or additional running
 services are used. `POST /api/v1/executions` still runs synchronously, so a
 subscription must start while an execution is running to see live events; a
 completed execution is still shown through the snapshot and durable reconcile.
+
+## Week 4 administrative dashboard (Task 1)
+
+Week 4 Task 1 adds role-based administration and real MongoDB analytics. Full
+details are in [docs/admin-dashboard.md](docs/admin-dashboard.md).
+
+- Explicit roles and permissions are enforced on the backend for every admin
+  endpoint in middleware, service, and repository layers. Tenant admins see
+  only their verified tenant. Platform endpoints require `platform_admin` and
+  `analytics:platform:read`. Existing API keys without a role act as
+  `tenant_user`.
+- Tenants have a validated quota subdocument with defaults: 100 workflows,
+  1,000 executions per UTC day, 20 active executions, 5,000 retry attempts per
+  day, and 500 open DLQ items. The dashboard shows configured limits and live
+  tenant-scoped usage. Quotas are displayed, not enforced, in this task.
+- Failure analytics use bounded UTC aggregations: failure heatmap buckets,
+  DLQ failure categories, execution error codes, workflow failure counts, node
+  failure counts, retry exhaustion, compensation failures, and DLQ growth.
+  Recent failures and DLQ rows are paginated or bounded, length-limited, and
+  sanitized; raw inputs, outputs, snapshots, and secrets are never returned.
+- Latency analytics report average, median, and p95 execution duration and node
+  duration, actual retry wait, scheduler waiting (`nextAttemptAt` minus
+  `lastAttemptAt`), and pending retries. Summary percentiles use exact bounded
+  rank aggregation; time-series p95 uses MongoDB `$percentile` for chart
+  buckets. There is no separate worker pool, so worker utilization is not
+  invented; the API labels these as execution-processing latency metrics.
+- The React dashboard at `/admin` or `/admin/dashboard` provides an in-memory
+  API-key control, verified role and tenant context, tenant/platform view
+  switch, UTC range filters, summary cards, quota bars or paginated tenant
+  quota table, failure heatmap and breakdowns, latency cards and SVG chart,
+  paginated recent failures, recent DLQ table, and loading, empty, forbidden,
+  and error states.
+
+| Route | Permission | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/admin/me` | Authenticated key | Verified role, permissions, tenant context, and view flags |
+| `GET /api/v1/admin/dashboard/overview` | `analytics:tenant:read` | Tenant quotas, summaries, heatmap, breakdowns, latency, recent failures/DLQ |
+| `GET /api/v1/admin/dashboard/failures` | `analytics:tenant:read` | Paginated sanitized failures for the verified tenant |
+| `GET /api/v1/admin/platform/overview` | `platform_admin` + `analytics:platform:read` | Platform summaries, heatmap, latency, recent failures/DLQ |
+| `GET /api/v1/admin/platform/tenants` | `platform_admin` + `analytics:platform:read` | Paginated tenant quota and usage rows |
+
+Ranges default to the last 7 days, allow at most 31 days, and allow hourly
+buckets only up to 7 days. Platform overview reports `workflowsTotal: null` on
+purpose to avoid an unbounded platform-wide workflow scan; per-tenant workflow
+counts are returned by the paginated tenant rows.
 
 ## Week 2 execution engine and Saga orchestration
 
@@ -819,9 +906,9 @@ npm run openapi
 
 The specification documents authentication, tenant security, API-key
 management, rotation and revocation, workflow draft creation, retrieval,
-validation, draft updates, execution and Saga endpoints, errors, and rate
-limits. It documents only routes that exist and does not document Change
-Streams or other unimplemented features.
+validation, draft updates, execution and Saga endpoints, admin analytics
+endpoints, errors, and rate limits. It documents only routes that exist and
+does not document Change Streams or other unimplemented features.
 
 ## Local installation and run
 
@@ -872,6 +959,7 @@ npm run dev
 Open:
 
 - Client: http://localhost:5173
+- Admin dashboard: http://localhost:5173/admin
 - API health: http://localhost:5000/api/v1/health
 - API readiness: http://localhost:5000/api/v1/ready
 - Swagger UI: http://localhost:5000/api/v1/docs
@@ -956,7 +1044,7 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | --- | --- | --- |
 | 400 | `INVALID_REQUEST` | Malformed JSON body |
 | 401 | `UNAUTHENTICATED` | Missing, malformed, invalid, expired, revoked, or suspended-tenant key |
-| 403 | `FORBIDDEN` | Missing required scope |
+| 403 | `FORBIDDEN` | Missing required scope or analytics permission |
 | 403 | `TENANT_ISOLATION_VIOLATION` | Supplied tenant ID conflicts with the verified tenant |
 | 404 | `NOT_FOUND` | Route, workflow, key, execution, or Saga not found for the verified tenant |
 | 409 | `CONFLICT` | Draft revision conflict, duplicate unique value, rotating an inactive key, or an idempotency key reused with different input |
@@ -1039,9 +1127,15 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
   creation and tenant isolation, unauthorized replay, safe replay and
   idempotency, Saga compensation after exhaustion, compensation failures,
   uncertain external outcomes, and WebSocket retry/DLQ notifications.
+- Week 4 Task 1 tests cover role permission mapping, quota defaults and
+  bounds, strict analytics query validation, UTC range limits, public role
+  escalation rejection, tenant-admin isolation, platform-admin restrictions,
+  unauthorized and cross-tenant access, quota accuracy, failure aggregates and
+  heatmap buckets, latency summaries, date filters, empty datasets, pagination
+  and row limits, and sensitive-field omission.
 - Frontend tests run with Node's test runner against the pure validation,
-  transfer, layout, Zustand store, and trace-state modules, including retry and
-  DLQ trace events.
+  transfer, layout, Zustand store, trace-state, and admin-dashboard state
+  modules, including loading, empty, error, forbidden, and pagination states.
 
 ## GitHub Actions CI
 
@@ -1083,6 +1177,10 @@ No secrets are needed. It uses no paid services.
   inspection or `executions:write` for starting and cancelling executions.
 - **API returns 403 on DLQ routes:** the key needs `dlq:read` to list or inspect
   records, or `dlq:write` to replay or resolve them.
+- **API returns 403 on admin routes:** the key needs a server-assigned
+  `tenant_admin` role for tenant analytics, or a `platform_admin` role for
+  platform endpoints. Public API keys are always `tenant_user`; provision a
+  privileged key with the internal provisioning script.
 - **DLQ replay returns 409:** the record is not open or is currently replaying,
   or an execution is already active. An uncertain outcome also needs
   `confirmUncertain: true`.
@@ -1104,10 +1202,10 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Week 2 Tasks 1 and 2 (state-machine execution and Saga compensation) are
-  implemented. Week 2 Task 3 (MongoDB Change Streams), distributed workers,
-  queues, scheduled jobs, webhook ingestion, and Week 3/4 features are not
-  implemented.
+- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Task 1 are
+  implemented. Week 2 Task 3 (MongoDB Change Streams), Week 4 Tasks 2 and 3,
+  distributed workers, queues, scheduled jobs, webhook ingestion, and deployment
+  are not implemented.
 - Workflow publishing, immutable `workflowversions`, a publish validation
   endpoint, and deployment automation are not implemented yet. Execution uses
   an immutable snapshot of the current saved draft and labels it
@@ -1154,7 +1252,19 @@ No secrets are needed. It uses no paid services.
   service honoring `Idempotency-Key`. Operators must confirm uncertain outcomes
   before replay.
 - The frontend holds the API key in memory only. Refreshing the page clears it,
-  and there is no human login or public admin UI.
+  and there is no human login. The admin dashboard uses the same in-memory key;
+  roles and permissions are always derived on the server.
+- Quotas are displayed and monitored only; they are not enforced in Week 4
+  Task 1.
+- There is no separate worker pool, so worker utilization and active worker
+  count are not reported. Metrics describe execution-processing latency and
+  scheduler waits from persisted records.
+- Platform overview reports `workflowsTotal: null` to avoid an unbounded
+  platform-wide workflow scan. Platform admins can read per-tenant workflow
+  counts from the paginated tenant rows.
+- Platform analytics endpoints are cross-tenant queries by design and require
+  the platform-admin role and permission. Ranges are bounded and indexed, but
+  the endpoints are heavier than tenant-scoped queries.
 - The Render Free deployment is a demonstration target. It is not always on,
   sleeps after idle time, has one small instance, and offers no uptime
   guarantee.
@@ -1172,9 +1282,11 @@ No secrets are needed. It uses no paid services.
 | Week 3 Task 1 | Isolated Worker Thread transformation sandbox | **Complete** |
 | Week 3 Task 2 | Authenticated live WebSocket execution tracing and React canvas states | **Complete** |
 | Week 3 Task 3 | Durable MongoDB retry scheduling, failure classification, tenant-scoped DLQ, authorized replay, retry/DLQ tracing, tests, docs | **Complete** |
+| Week 4 Task 1 | Role-based admin dashboard, tenant quotas and usage, failure heatmaps, analytics endpoints and indexes, execution latency, frontend dashboard, tests, docs | **Complete** |
+| Week 4 Tasks 2 and 3 (planned) | Later Week 4 tasks | Not started; await review and approval |
 | Week 4+ (planned) | Distributed workers, queues, scheduled/webhook triggers, deployment, and later features | Not started |
 
-**Stop point:** Week 3 Tasks 1, 2, and 3 are complete. Week 2 Task 3 (MongoDB
-Change Streams), Week 4, and deployment work are not started and need explicit
-approval. Preserve the approved architecture: no Redis, no paid services, no
-paid infrastructure, and no database per tenant.
+**Stop point:** Week 4 Task 1 is complete. Week 2 Task 3 (MongoDB Change
+Streams), Week 4 Tasks 2 and 3, and deployment work are not started and need
+explicit approval. Preserve the approved architecture: no Redis, no paid
+services, no paid infrastructure, and no database per tenant.

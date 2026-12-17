@@ -3,10 +3,13 @@
 **Status:** Approved and final for Project 1 (December 15, 2026). The Week 1
 database foundation, visual workflow canvas, and secure tenant API middleware
 are implemented. Week 2 Tasks 1 and 2 (state-machine execution and Saga
-compensation) extend the same architecture and are implemented. Workflow
-publishing, immutable versions, Week 2 Task 3 Change Streams, workers, and
-Week 3/4 features are not implemented. This document remains the authority for
-implementation decisions; see the Week 2 implementation note at the end.
+compensation), Week 3 Tasks 1 to 3 (transformation sandbox, live WebSocket
+tracing, durable retries, and DLQ), and Week 4 Task 1 (role-based admin
+dashboard and analytics) extend the same architecture and are implemented.
+Workflow publishing, immutable versions, Week 2 Task 3 Change Streams, workers,
+Week 4 Tasks 2 and 3, and deployment are not implemented. This document remains
+the authority for implementation decisions; see the implementation notes at
+the end.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB
 Atlas M0 and Render Free. It is not a guaranteed always-on production service.
@@ -81,15 +84,18 @@ rules, so those rules are mandatory below.
 
 | Collection | Purpose | Tenant-owned? | Main fields |
 | --- | --- | --- | --- |
-| `tenants` | Tenant records | No, global control data | `name`, unique `slug`, `status` (`active` or `suspended`), timestamps |
-| `apikeys` | API-key records for authentication | Yes | `tenantId`, unique `keyId`, `prefix`, `secretHash`, `scopes`, `expiresAt`, `revokedAt`, `lastUsedAt`, `pepperVersion`, `createdAt` |
+| `tenants` | Tenant records, including configured quota limits | No, global control data | `name`, unique `slug`, `status` (`active` or `suspended`), `quota` (`maxWorkflows`, `maxExecutionsPerDay`, `maxActiveExecutions`, `maxRetriesPerDay`, `maxDlqItems`), timestamps |
+| `apikeys` | API-key records for authentication and server-derived admin role | Yes | `tenantId`, unique `keyId`, `prefix`, `secretHash`, `role` (`tenant_user`, `tenant_admin`, `platform_admin`), `scopes`, `expiresAt`, `revokedAt`, `lastUsedAt`, `pepperVersion`, `createdAt` |
 | `workflows` | Workflow metadata and the editable draft | Yes | `tenantId`, `slug`, `name`, `draft`, `draftRevision`, `nextVersion`, `latestVersion`, `createdAt`, `updatedAt` |
 | `workflowversions` | Published, immutable workflow snapshots | Yes | `tenantId`, `workflowId`, `version`, graph snapshot, `createdByKeyId`, `createdAt` |
 
 Week 2 Tasks 1 and 2 add tenant-owned collections `workflowexecutions`,
-`nodeexecutions`, `executionevents`, and `sagas`. Every tenant-owned collection
-has `tenantId` and indexes that start with it. Future collections must follow
-the same rule.
+`nodeexecutions`, `executionevents`, and `sagas`. Week 3 adds tenant-owned
+`retrytasks` and `deadletterrecords`. Every tenant-owned collection has
+`tenantId` and indexes that start with it. Week 4 Task 1 adds no new collection;
+it stores quota limits on tenants, role on API keys, and reads tenant-scoped
+analytics from existing collections. Future collections must follow the same
+rule.
 
 ### Required indexes
 
@@ -102,6 +108,12 @@ the same rule.
 | `workflows` | `{ tenantId: 1, updatedAt: -1 }` | Tenant-scoped listing |
 | `workflowversions` | `{ tenantId: 1, workflowId: 1, version: 1 }` | Unique; final guard against duplicate versions |
 | `workflowversions` | `{ tenantId: 1, workflowId: 1, createdAt: -1 }` | Tenant-scoped version history |
+| `tenants` | `{ createdAt: 1 }` | Platform tenant pagination |
+| `workflows` | `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped workflow analytics |
+| `workflowexecutions` | `{ tenantId: 1, status: 1, createdAt: -1 }` | Status/date analytics and platform queries through tenant-ID `$in` |
+| `nodeexecutions` | `{ tenantId: 1, createdAt: -1 }` | Node failure and duration analytics |
+| `retrytasks` | `{ tenantId: 1, createdAt: -1 }`, `{ tenantId: 1, status: 1, lastAttemptAt: -1 }` | Retry analytics, exhaustion, and scheduler waits |
+| `deadletterrecords` | `{ tenantId: 1, createdAt: -1 }` | DLQ growth and recent DLQ analytics |
 
 All tenant-content queries use compound indexes that begin with `tenantId`.
 The only lookups without `tenantId` are global control lookups: a tenant by ID
@@ -181,6 +193,7 @@ keyId          unique lookup ID
 prefix         short display prefix, for example wfk_ab12
 secretHash     HMAC-SHA256(API_KEY_PEPPER, secret)
 tenantId       owning tenant
+role           server-derived admin role: tenant_user, tenant_admin, or platform_admin
 scopes         allowed actions, for example workflows:read
 expiresAt      optional expiry
 revokedAt      null until revoked
@@ -470,7 +483,7 @@ structure-readiness checks, and editor tests.
 | Malicious workflow graph | Zod schemas, allowlisted node types, graph size limits, cycle rejection, server-side publish checks, no user code in node settings |
 | Leaked secrets | `.env` files excluded from Git, secrets only in server environment, no secrets in frontend env, no raw keys in logs or errors |
 | Common HTTP attacks | Helmet headers, restricted CORS origin, JSON body limit, no raw key in URLs |
-| Raw key in the browser | Keep demo API keys in memory only. Do not use local or session storage. Do not expose real tenant keys in a public admin UI in Project 1 |
+| Raw key in the browser | Keep demo API keys in memory only. Do not use local or session storage. The Week 4 Task 1 admin dashboard is key-protected and server-authorized; it is not a public unauthenticated admin UI |
 | Public MongoDB access | Use a dedicated Atlas database user with the smallest needed role. Restrict Atlas network access to the Render service's outbound IP ranges for its region. Never use the Atlas admin user in the app. Do not allow all IP addresses unless no narrower free option exists, and record that exception |
 | Unapproved paid service | No payment method on free accounts, no domain purchase, no paid upgrade, no Redis, and no new external service without approval |
 
@@ -497,8 +510,9 @@ structure-readiness checks, and editor tests.
   such addition needs separate approval. No paid queue, Redis, or worker is
   approved.
 - **Human login is outside Project 1.** Tenant identity comes from verified API
-  keys only. If user login, roles, or a public admin interface are added later,
-  they need a separate design. No paid identity provider is approved.
+  keys only. Week 4 Task 1 adds server-derived API-key roles for administrative
+  analytics, not a human login system or a paid identity provider. A human
+  login or public unauthenticated admin interface would need a separate design.
 
 ## 9. Free-tier limitations and deployment profile
 
@@ -766,5 +780,54 @@ review and approval.
   fan-out, priority queue, exact-time scheduling, or production distributed
   queue guarantees. The synchronous start API can leave a retry to the
   background scheduler after returning `WAITING`. Replay safety for external
-  effects depends on the external service honoring `Idempotency-Key`. No Redis,
-  Change Streams, Week 4 dashboard, or deployment work is added.
+  effects depends on the external service honoring `Idempotency-Key`. No Redis
+  or Change Streams is added. The Week 4 dashboard is covered in Section 16;
+  Week 4 Tasks 2 and 3 and deployment work are not added.
+
+## 16. Week 4 Task 1 implementation note
+
+- **RBAC:** `backend/src/modules/admin/rbac.js` defines explicit roles
+  `tenant_user`, `tenant_admin`, and `platform_admin`, and permissions
+  `analytics:tenant:read` and `analytics:platform:read`. API-key records store
+  the role; missing roles resolve to `tenant_user`. Permissions are derived on
+  the server after key verification. Public `/api/v1/api-keys` creation and
+  rotation schemas reject `role`; privileged roles are issued only through the
+  internal provisioning script with `--role` or internal
+  `createKey(context, input, { role })`. Rotation preserves an existing role.
+- **Quotas:** tenants store a validated `quota` subdocument with safe defaults
+  `maxWorkflows: 100`, `maxExecutionsPerDay: 1000`, `maxActiveExecutions: 20`,
+  `maxRetriesPerDay: 5000`, and `maxDlqItems: 500`. Usage is computed from real
+  tenant-scoped counts. Quotas are displayed, not enforced, in Task 1.
+- **Analytics endpoints:** `GET /api/v1/admin/me`,
+  `GET /api/v1/admin/dashboard/overview`,
+  `GET /api/v1/admin/dashboard/failures`,
+  `GET /api/v1/admin/platform/overview`, and
+  `GET /api/v1/admin/platform/tenants`. Tenant routes require a verified tenant
+  context and `analytics:tenant:read`. Platform routes require the
+  `platform_admin` role and `analytics:platform:read` in middleware, service,
+  and repository. Strict query schemas validate all parameters.
+- **Bounds and indexes:** all ranges are UTC, default to 7 days, and are capped
+  at 31 days; hourly buckets are capped at 7 days. Platform overview returns
+  `workflowsTotal: null` to avoid an unbounded platform workflow scan and relies
+  on paginated tenant rows for per-tenant workflow counts. Breakdowns and
+  recent lists are bounded or paginated. All analytics indexes on tenant-owned
+  collections begin with `tenantId`; platform analytics resolve tenant IDs and
+  filter with `tenantId: { $in: ids }` so they use those same indexes without
+  adding non-tenant-leading indexes.
+- **Latency and failures:** summaries include execution and node average,
+  median, and p95 duration, actual retry delay, scheduler waiting, retry
+  exhaustion, compensation failures, DLQ growth, heatmap buckets, categories,
+  error codes, workflow failures, and node failures. Summary percentiles use
+  exact bounded rank aggregation; time-series p95 uses MongoDB `$percentile`.
+  No separate worker pool exists, so worker utilization is not invented and
+  metrics are labelled execution-processing latency. Failure/DLQ rows are
+  sanitized and bounded; no raw input, output, snapshot, header, or secret is
+  returned.
+- **Frontend:** `/admin` and `/admin/dashboard` render the responsive dashboard
+  with in-memory API-key control, tenant-aware view switching, UTC range
+  filters, summary cards, quota bars/table, failure heatmap and breakdowns,
+  latency cards/SVG chart, paginated recent failures, DLQ table, and loading,
+  empty, forbidden, and error states.
+- **Limitations:** quotas are not enforced; no worker pool metrics exist;
+  platform queries are cross-tenant by design and require platform-admin
+  permission; Week 4 Tasks 2 and 3 and deployment are not started.

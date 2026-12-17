@@ -70,9 +70,9 @@ export const openApiDocument = {
   openapi: '3.0.3',
   info: {
     title: 'Multi-Tenant Workflow Engine API',
-    version: '0.3.0',
+    version: '0.4.0',
     description:
-      'API for the multi-tenant workflow platform. Week 3 adds live execution tracing, durable retry policies, and a tenant-scoped dead-letter queue. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant.',
+      'API for the multi-tenant workflow platform. Week 3 adds live execution tracing, durable retry policies, and a tenant-scoped dead-letter queue. Week 4 Task 1 adds role-based administration and tenant-scoped analytics for quotas, failure heatmaps, and execution-processing latency. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant. Admin roles are server-derived and cannot be set through the public API-key endpoints.',
   },
   servers: [{ url: '/api/v1', description: 'Same-origin API base path' }],
   tags: [
@@ -86,6 +86,11 @@ export const openApiDocument = {
     {
       name: 'Dead letters',
       description: 'Tenant-scoped dead-letter inspection, replay, and resolution',
+    },
+    {
+      name: 'Admin analytics',
+      description:
+        'Role-based administration: tenant-scoped quotas, failures, latency, and platform-wide metrics for platform administrators',
     },
   ],
   paths: {
@@ -800,6 +805,138 @@ export const openApiDocument = {
         },
       },
     },
+    '/admin/me': {
+      get: {
+        tags: ['Admin analytics'],
+        summary: 'Resolve verified administrator role, permissions, and tenant context',
+        description:
+          'Role and permissions are derived on the server from the verified API key. The public API-key API cannot create privileged roles; only internal provisioning can assign tenant_admin or platform_admin.',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: jsonResponse('Verified administrator context.', {
+            type: 'object',
+            properties: {
+              data: {
+                type: 'object',
+                properties: {
+                  role: { type: 'string', enum: ['tenant_user', 'tenant_admin', 'platform_admin'] },
+                  permissions: { type: 'array', items: { type: 'string' } },
+                  tenant: { type: 'object', nullable: true, additionalProperties: true },
+                  canAccess: {
+                    type: 'object',
+                    properties: {
+                      tenantDashboard: { type: 'boolean' },
+                      platformDashboard: { type: 'boolean' },
+                    },
+                  },
+                },
+              },
+            },
+          }),
+          ...protectedResponses,
+        },
+      },
+    },
+    '/admin/dashboard/overview': {
+      get: {
+        tags: ['Admin analytics'],
+        summary: 'Tenant administrator dashboard overview',
+        description:
+          'Requires analytics:tenant:read. Returns quotas, usage, failure aggregates, bounded UTC time series, exact median and p95 latency summaries, and recent sanitized failures and DLQ items for the verified tenant only. Date ranges are limited to 31 days; hourly buckets are limited to 7 days.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'bucket', in: 'query', schema: { type: 'string', enum: ['hour', 'day'] } },
+        ],
+        responses: {
+          200: jsonResponse('Tenant-scoped dashboard analytics.', {
+            type: 'object',
+            additionalProperties: true,
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/admin/dashboard/failures': {
+      get: {
+        tags: ['Admin analytics'],
+        summary: 'Paginated recent failures for the verified tenant',
+        description:
+          'Requires analytics:tenant:read. Returns sanitized failed-execution rows for the verified tenant within a bounded UTC date range. Supports limit up to 25 and skip pagination.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 25 } },
+          { name: 'skip', in: 'query', schema: { type: 'integer', minimum: 0 } },
+        ],
+        responses: {
+          200: jsonResponse('Paginated sanitized failure rows.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+              range: { type: 'object', additionalProperties: true },
+              timeZone: { type: 'string', example: 'UTC' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/admin/platform/overview': {
+      get: {
+        tags: ['Admin analytics'],
+        summary: 'Platform administrator analytics overview',
+        description:
+          'Requires platform_admin role and analytics:platform:read. Returns platform-wide aggregates, failure heatmap buckets, latency summaries, and recent failures and DLQ items with tenant slugs. Platform-wide workflow totals are intentionally not scanned unbounded; use the tenants endpoint for per-tenant workflow counts.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'bucket', in: 'query', schema: { type: 'string', enum: ['hour', 'day'] } },
+        ],
+        responses: {
+          200: jsonResponse('Platform-wide dashboard analytics.', {
+            type: 'object',
+            additionalProperties: true,
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
+    '/admin/platform/tenants': {
+      get: {
+        tags: ['Admin analytics'],
+        summary: 'Paginated tenant quota and usage rows for platform administrators',
+        description:
+          'Requires platform_admin role and analytics:platform:read. Lists tenants with configured quotas and UTC usage counters. Supports limit up to 25 and skip pagination.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 25 } },
+          { name: 'skip', in: 'query', schema: { type: 'integer', minimum: 0 } },
+        ],
+        responses: {
+          200: jsonResponse('Paginated tenant quota and usage rows.', {
+            type: 'object',
+            properties: {
+              data: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              pagination: { $ref: '#/components/schemas/Pagination' },
+              range: { type: 'object', additionalProperties: true },
+              timeZone: { type: 'string', example: 'UTC' },
+            },
+          }),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -954,6 +1091,12 @@ export const openApiDocument = {
                 'dlq:write',
               ],
             },
+          },
+          role: {
+            type: 'string',
+            enum: ['tenant_user', 'tenant_admin', 'platform_admin'],
+            description:
+              'Server-derived administrative role. Keys without a stored role resolve as tenant_user. The public API-key API rejects role input; privileged roles require internal provisioning.',
           },
           status: { type: 'string', enum: ['active', 'expired', 'revoked'] },
           expiresAt: { type: 'string', format: 'date-time', nullable: true },
