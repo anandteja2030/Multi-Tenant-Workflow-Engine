@@ -92,6 +92,62 @@ const envSchema = z.object({
     .max(30_000)
     .default(2_000),
 
+  // Week 3 live WebSocket execution tracing limits.
+  WS_TRACE_TICKET_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(300_000)
+    .default(30_000),
+  WS_TRACE_MAX_CONNECTIONS_PER_TENANT: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10_000)
+    .default(20),
+  WS_TRACE_MAX_SUBSCRIPTIONS_PER_CONNECTION: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1_000)
+    .default(20),
+  WS_TRACE_MAX_SUBSCRIPTIONS_PER_TENANT: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10_000)
+    .default(100),
+  WS_TRACE_HEARTBEAT_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(300_000)
+    .default(30_000),
+  WS_TRACE_MESSAGE_RATE_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(300_000)
+    .default(10_000),
+  WS_TRACE_MESSAGE_RATE_MAX: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10_000)
+    .default(30),
+  WS_TRACE_MAX_BUFFERED_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1_024)
+    .max(10_485_760)
+    .default(65_536),
+  WS_TRACE_MAX_PAYLOAD_BYTES: z.coerce
+    .number()
+    .int()
+    .min(256)
+    .max(1_048_576)
+    .default(4_096),
+
   // API key authentication. API_KEY_PEPPER is required by the API server and
   // by the provisioning script, but optional here so health and unit tests can
   // load without secrets. API-key operations fail safely when it is missing.

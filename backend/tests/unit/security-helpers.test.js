@@ -51,6 +51,7 @@ describe('security logging and helpers', () => {
     assert.ok(paths.includes('/executions/{executionId}/nodes'));
     assert.ok(paths.includes('/executions/{executionId}/history'));
     assert.ok(paths.includes('/executions/{executionId}/saga'));
+    assert.ok(paths.includes('/executions/{executionId}/trace-ticket'));
     assert.ok(paths.includes('/executions/{executionId}/cancel'));
     assert.ok(paths.includes('/health'));
     assert.ok(paths.includes('/ready'));

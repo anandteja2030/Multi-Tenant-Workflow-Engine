@@ -147,6 +147,13 @@ export async function performHttpRequest(config, options = {}) {
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt += 1) {
+    if (attempt > 1) {
+      try {
+        options.onRetry?.({ phase: 'started', attempt, maxRetries });
+      } catch {
+        // Tracing must never break task execution.
+      }
+    }
     const startedAt = now();
     if (deadlineAt !== null && startedAt >= deadlineAt) {
       throw new NodeExecutionError('EXECUTION_TIMEOUT', 'Execution timeout reached.');
@@ -240,6 +247,16 @@ export async function performHttpRequest(config, options = {}) {
       );
       if (deadlineAt !== null && now() + backoffMs >= deadlineAt) {
         throw new NodeExecutionError('EXECUTION_TIMEOUT', 'Execution timeout reached.');
+      }
+      try {
+        options.onRetry?.({
+          phase: 'scheduled',
+          attempt: attempt + 1,
+          maxRetries,
+          delayMs: backoffMs,
+        });
+      } catch {
+        // Tracing must never break task execution.
       }
       if (backoffMs > 0) {
         await sleep(backoffMs);

@@ -137,6 +137,7 @@ export function createExecutionService({
   workflowRepository,
   tenantRepository,
   registry,
+  tracePublisher,
   envConfig = {},
   limits = getConfiguredGraphLimits(),
   logger,
@@ -163,11 +164,13 @@ export function createExecutionService({
     executionRepository,
     executionEventRepository,
     logger,
+    tracePublisher,
   });
   const sagaService = createSagaService({
     sagaRepository,
     compensationRegistry: registry.compensationRegistry,
     logger,
+    tracePublisher,
     now,
     sleep,
   });
@@ -178,6 +181,7 @@ export function createExecutionService({
     sagaService,
     registry,
     logger,
+    tracePublisher,
     executionTimeoutMs,
     now,
     nowMs,
@@ -714,7 +718,7 @@ export function createExecutionService({
     },
 
     async cancelExecution(context, executionId) {
-      requireTenantContext(context);
+      const tenantId = requireTenantContext(context);
       const execution = await requireExecution(context, executionId);
 
       if (!CANCELLABLE_EXECUTION_STATUSES.includes(execution.status)) {
@@ -739,8 +743,22 @@ export function createExecutionService({
         reason: 'execution cancelled',
       });
 
+      const unfinished = await nodeExecutionRepository.listByExecution(context, executionId);
+      const unfinishedIds = unfinished
+        .filter((node) => ['PENDING', 'RUNNING'].includes(node.status))
+        .map((node) => node.nodeId);
       await nodeExecutionRepository.skipUnfinished(context, executionId, 'execution_cancelled');
       await sagaService.cancelSaga(context, executionId);
+      for (const nodeId of unfinishedIds) {
+        tracePublisher?.publish({
+          tenantId,
+          executionId,
+          type: 'NODE_SKIPPED',
+          nodeId,
+          status: 'SKIPPED',
+          data: { skipReason: 'execution_cancelled' },
+        });
+      }
       const state = await readNodeState(context, execution, execution.workflowSnapshot.nodes.length);
 
       return executionRepository.updateFields(context, executionId, state);
@@ -860,6 +878,7 @@ export function createExecutionServiceForModels(models, options = {}) {
     workflowRepository: options.workflowRepository ?? createWorkflowRepository(models),
     tenantRepository: options.tenantRepository ?? createTenantRepository(models),
     registry,
+    tracePublisher: options.tracePublisher,
     envConfig: {
       executionTimeoutMs: options.envConfig?.executionTimeoutMs ?? env.EXECUTION_TIMEOUT_MS,
       recoveryClaimTtlMs:

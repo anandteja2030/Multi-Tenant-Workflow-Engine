@@ -11,6 +11,7 @@ export default function ConditionNode({ data, selected }) {
       meta={hasExpression ? data.expression : 'Expression not set'}
       selected={selected}
       hasIssue={data.hasIssue}
+      executionStatus={data.executionStatus}
     >
       <Handle type="target" position={Position.Left} className="wf-handle wf-handle--in" />
       <Handle

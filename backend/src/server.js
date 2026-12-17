@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { logger, redactSensitiveText } from './config/logger.js';
 import { connectDatabase, disconnectDatabase, getDatabase } from './db/connection.js';
 import { recoverInterruptedExecutionsForAllTenants } from './modules/execution/recovery.js';
+import { attachExecutionTraceGateway } from './modules/tracing/trace.gateway.js';
 
 if (!env.API_KEY_PEPPER) {
   logger.error(
@@ -19,6 +20,7 @@ if (!env.MONGODB_URI) {
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const app = createApp();
 let server = null;
+let traceGateway = null;
 let shuttingDown = false;
 
 async function start() {
@@ -27,6 +29,7 @@ async function start() {
   try {
     const recovered = await recoverInterruptedExecutionsForAllTenants(getDatabase().models, {
       logger,
+      tracePublisher: app.locals.tracePublisher,
     });
     if (recovered.length > 0) {
       logger.warn(
@@ -47,12 +50,29 @@ async function start() {
     );
   }
 
-  server = app.listen(env.PORT, () => {
-    logger.info(
-      { port: env.PORT, environment: env.NODE_ENV, database: env.MONGODB_DB_NAME },
-      'API server is listening',
-    );
+  server = await new Promise((resolve, reject) => {
+    const instance = app.listen(env.PORT, () => resolve(instance));
+    instance.once('error', reject);
   });
+
+  traceGateway = await attachExecutionTraceGateway({
+    server,
+    ticketService: app.locals.traceTicketService,
+    tracePublisher: app.locals.tracePublisher,
+    getExecutionService: app.locals.getExecutionService,
+    logger,
+    config: app.locals.traceConfig,
+  });
+
+  logger.info(
+    {
+      port: env.PORT,
+      environment: env.NODE_ENV,
+      database: env.MONGODB_DB_NAME,
+      webSocketPath: traceGateway.path,
+    },
+    'API server is listening',
+  );
 }
 
 async function shutdown(signal) {
@@ -70,6 +90,10 @@ async function shutdown(signal) {
   forceTimer.unref?.();
 
   try {
+    if (traceGateway) {
+      await traceGateway.close();
+      traceGateway = null;
+    }
     if (server) {
       await new Promise((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

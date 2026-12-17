@@ -561,6 +561,32 @@ export const openApiDocument = {
         },
       },
     },
+    '/executions/{executionId}/trace-ticket': {
+      post: {
+        tags: ['Executions'],
+        summary: 'Issue a short-lived single-use WebSocket trace ticket',
+        description:
+          'Requires executions:read. Verifies that the execution belongs to the verified tenant, then issues a short-lived, single-use ticket bound to the tenant and API key. Use it in the Sec-WebSocket-Protocol header as wf-ticket.<ticket> together with wf-trace.v1 when opening /api/v1/ws/executions. Never send raw API keys in the WebSocket URL. See docs/websocket-protocol.md.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'executionId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', maxLength: 128 },
+          },
+        ],
+        responses: {
+          201: jsonResponse('Short-lived trace connection ticket.', {
+            type: 'object',
+            properties: { data: { $ref: '#/components/schemas/TraceTicket' } },
+          }),
+          404: errorResponse('Execution not found for the verified tenant.', 'NOT_FOUND'),
+          ...protectedResponses,
+          422: errorResponses[422],
+        },
+      },
+    },
     '/executions/{executionId}/cancel': {
       post: {
         tags: ['Executions'],
@@ -895,6 +921,15 @@ export const openApiDocument = {
           reason: { type: 'string', nullable: true },
           metadata: { type: 'object', additionalProperties: true },
           createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      TraceTicket: {
+        type: 'object',
+        properties: {
+          ticket: { type: 'string', description: 'Single-use opaque connection ticket.' },
+          expiresAt: { type: 'string', format: 'date-time' },
+          expiresInMs: { type: 'integer', minimum: 1 },
+          protocolVersion: { type: 'string', example: 'v1' },
         },
       },
       SagaCompensation: {

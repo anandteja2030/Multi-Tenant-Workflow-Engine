@@ -106,7 +106,9 @@ export function serializeSaga(saga) {
   };
 }
 
-export function createExecutionController({ getService }) {
+import { TRACE_PROTOCOL_VERSION } from '../tracing/trace.constants.js';
+
+export function createExecutionController({ getService, getTicketService }) {
   if (typeof getService !== 'function') {
     throw new TypeError('An execution service provider is required.');
   }
@@ -168,6 +170,26 @@ export function createExecutionController({ getService }) {
         request.params.executionId,
       );
       response.status(200).json({ data: serializeSaga(saga) });
+    },
+
+    async traceTicket(request, response) {
+      if (typeof getTicketService !== 'function') {
+        throw new TypeError('A trace ticket service is required.');
+      }
+      await getService().getExecution(request.tenantContext, request.params.executionId);
+      const ticket = getTicketService().issue({
+        tenantId: request.auth.tenantId,
+        keyId: request.auth.keyId,
+        scopes: request.auth.scopes,
+      });
+      response.status(201).json({
+        data: {
+          ticket: ticket.ticket,
+          expiresAt: ticket.expiresAt,
+          expiresInMs: ticket.expiresInMs,
+          protocolVersion: TRACE_PROTOCOL_VERSION,
+        },
+      });
     },
   });
 }

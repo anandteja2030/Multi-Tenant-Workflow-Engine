@@ -10,6 +10,7 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { useTraceStore } from '../../execution/traceStore.js';
 import { edgeTypes } from '../edges/index.js';
 import { nodeTypes } from '../nodes/index.js';
 import { NODE_TYPES } from '../validation/graphValidation.js';
@@ -50,6 +51,8 @@ export default function WorkflowCanvas() {
   const clearSelection = useWorkflowStore((state) => state.clearSelection);
   const beginHistorySnapshot = useWorkflowStore((state) => state.beginHistorySnapshot);
   const setViewport = useWorkflowStore((state) => state.setViewport);
+  const traceExecutionId = useTraceStore((state) => state.executionId);
+  const traceNodeStatuses = useTraceStore((state) => state.nodeStatuses);
 
   const displayNodes = useMemo(() => {
     const issueNodeIds = new Set(issues.flatMap((issue) => issue.nodeIds ?? []));
@@ -59,6 +62,12 @@ export default function WorkflowCanvas() {
       const classNames = [node.className];
       if (cycleNodeSet.has(node.id)) classNames.push('wf-flow-node--cycle');
       else if (issueNodeIds.has(node.id)) classNames.push('wf-flow-node--issue');
+      const executionStatus = traceExecutionId
+        ? traceNodeStatuses[node.id] ?? 'PENDING'
+        : null;
+      if (executionStatus) {
+        classNames.push(`wf-flow-node--exec-${executionStatus.toLowerCase()}`);
+      }
 
       return {
         ...node,
@@ -66,10 +75,11 @@ export default function WorkflowCanvas() {
         data: {
           ...node.data,
           hasIssue: issueNodeIds.has(node.id),
+          executionStatus,
         },
       };
     });
-  }, [nodes, issues, cycleNodeIds]);
+  }, [nodes, issues, cycleNodeIds, traceExecutionId, traceNodeStatuses]);
 
   const displayEdges = useMemo(() => {
     const cycleEdgeSet = new Set(cycleEdgeIds);

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { useParams } from 'react-router-dom';
+import ExecutionTracePanel from '../features/execution/ExecutionTracePanel.jsx';
 import ConfigPanel from '../features/workflows/canvas/ConfigPanel.jsx';
 import EditorToolbar from '../features/workflows/canvas/EditorToolbar.jsx';
 import NodePalette from '../features/workflows/canvas/NodePalette.jsx';
@@ -142,9 +143,10 @@ export default function WorkflowEditorPage() {
 
           <aside
             className="editor-sidebar editor-sidebar--right"
-            aria-label="Selected node configuration"
+            aria-label="Selected node configuration and live execution tracing"
           >
             <ConfigPanel />
+            <ExecutionTracePanel />
           </aside>
         </div>
       </div>

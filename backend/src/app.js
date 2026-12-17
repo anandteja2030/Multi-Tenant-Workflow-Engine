@@ -25,6 +25,8 @@ import { createWorkflowController } from './modules/workflows/workflow.controlle
 import { createWorkflowRepository } from './modules/workflows/workflow.repository.js';
 import { createWorkflowRouter } from './modules/workflows/workflow.routes.js';
 import { createWorkflowService } from './modules/workflows/workflow.service.js';
+import { createTracePublisher } from './modules/tracing/trace.publisher.js';
+import { createTraceTicketService } from './modules/tracing/trace.ticket.service.js';
 import { createDocsRouter } from './routes/docs.routes.js';
 import { livenessHandler, readinessHandler } from './routes/health.routes.js';
 import { AppError } from './shared/errors/index.js';
@@ -32,7 +34,7 @@ import { AppError } from './shared/errors/index.js';
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const frontendDistPath = resolve(currentDir, '../../frontend/dist');
 
-export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
+export function createApp({ apiKeyConfig, rateLimitConfig, traceConfig = {} } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -146,15 +148,24 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
     createApiKeyRouter({ controller: identityController }),
   );
 
+  const tracePublisher = createTracePublisher({ logger });
+  const traceTicketService = createTraceTicketService({
+    ttlMs: traceConfig.ticketTtlMs ?? env.WS_TRACE_TICKET_TTL_MS,
+  });
+
   let executionService = null;
   const getExecutionService = () => {
     if (!executionService) {
-      executionService = createExecutionServiceForModels(getDatabase().models, { logger });
+      executionService = createExecutionServiceForModels(getDatabase().models, {
+        logger,
+        tracePublisher,
+      });
     }
     return executionService;
   };
   const executionController = createExecutionController({
     getService: getExecutionService,
+    getTicketService: () => traceTicketService,
   });
 
   app.use(
@@ -162,6 +173,11 @@ export function createApp({ apiKeyConfig, rateLimitConfig } = {}) {
     ...protectedMiddleware,
     createExecutionRouter({ controller: executionController }),
   );
+
+  app.locals.tracePublisher = tracePublisher;
+  app.locals.traceTicketService = traceTicketService;
+  app.locals.getExecutionService = getExecutionService;
+  app.locals.traceConfig = traceConfig;
 
   // Serve the built React client from the same Express instance when present.
   // API routes never fall back to HTML.

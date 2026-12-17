@@ -692,3 +692,37 @@ review and approval.
 - The sandbox is thread isolation, not a complete hostile-code security
   boundary. It does not add paid infrastructure, queues, or workers beyond the
   single API process.
+
+## 14. Week 3 Task 2 implementation note
+
+- Live execution tracing uses the `ws` WebSocket library attached to the
+  existing Express HTTP server at `/api/v1/ws/executions`. No separate service,
+  queue, Redis, or paid infrastructure is added.
+- Browser WebSocket connections authenticate with a short-lived, single-use
+  ticket from `POST /api/v1/executions/:executionId/trace-ticket`. The ticket is
+  issued only after the normal Bearer key verification, `executions:read` scope
+  check, and tenant-scoped execution ownership check. It is sent in the
+  `Sec-WebSocket-Protocol` header as `wf-ticket.<ticket>`, never as a raw API
+  key or query-string credential.
+- Every `SUBSCRIBE` verifies the scopes and tenant ownership again. Events are
+  indexed by verified tenant and execution, so no broadcast crosses tenants or
+  unrelated executions.
+- One in-process publisher (`backend/src/modules/tracing/`) is called after
+  durable execution, node, history, and Saga writes. Event envelopes use
+  protocol `v1` and allow-listed safe fields only. MongoDB remains the source
+  of truth; delivery is best effort and not guaranteed.
+- The React editor includes an Execution trace panel and canvas node states for
+  pending, running, completed, failed, skipped, and compensating. The client
+  reconnects with a new ticket, re-subscribes, reconciles durable REST history,
+  and deduplicates events by `eventId`. Sockets and subscriptions are cleaned
+  up when the user stops tracing or leaves the page.
+- The server enforces payload size, client message rate, connection and
+  subscription limits, heartbeats, dead-connection termination, and a bounded
+  outbound queue per connection. Full protocol details are in
+  `docs/websocket-protocol.md`.
+- Tickets, limits, and the publisher are in process memory for the single API
+  instance. Multi-instance fan-out, Change Streams, persistent WebSocket event
+  streams, and immediate socket closure on key revocation are not implemented.
+  The synchronous `POST /executions` endpoint still runs the full workflow
+  before returning; fast executions can finish before a live subscription
+  arrives, and the snapshot plus durable REST reconcile show the final state.

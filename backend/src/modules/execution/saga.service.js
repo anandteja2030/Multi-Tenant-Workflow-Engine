@@ -76,9 +76,21 @@ export function createSagaService({
   sagaRepository,
   compensationRegistry,
   logger,
+  tracePublisher,
   now = () => new Date(),
   sleep = defaultSleep,
 }) {
+  function emitTrace(context, executionId, type, stepId, status, data = {}) {
+    if (!tracePublisher) return;
+    tracePublisher.publish({
+      tenantId: requireTenantContext(context),
+      executionId,
+      type,
+      nodeId: stepId,
+      status,
+      data,
+    });
+  }
   async function requireSaga(context, executionId) {
     const saga = await sagaRepository.findByExecutionId(context, executionId);
 
@@ -362,6 +374,11 @@ export function createSagaService({
             label: step.label,
             error,
           });
+          emitTrace(context, executionId, 'COMPENSATION_FAILED', step.stepId, 'FAILED', {
+            attempt: attemptNumber,
+            error,
+            compensationStatus: 'UNCERTAIN',
+          });
           logger?.warn?.(
             {
               tenantId: requireTenantContext(context),
@@ -390,6 +407,10 @@ export function createSagaService({
             message: 'Compensation configuration is not available for this step.',
           };
           await recordCompensationFailure(context, executionId, step.stepId, error);
+          emitTrace(context, executionId, 'COMPENSATION_FAILED', step.stepId, 'FAILED', {
+            error,
+            compensationStatus: 'FAILED',
+          });
           failedSteps.push({
             stepId: step.stepId,
             action: step.action,
@@ -407,6 +428,11 @@ export function createSagaService({
 
         const startingAttempts = step.compensation?.attempts ?? 0;
         const maxRetries = compensationConfig.maxRetries ?? 0;
+        emitTrace(context, executionId, 'COMPENSATION_STARTED', step.stepId, 'COMPENSATING', {
+          attempt: startingAttempts + 1,
+          maxRetries,
+          compensationStatus: 'RUNNING',
+        });
         let succeeded = false;
         let lastError = null;
 
@@ -440,6 +466,12 @@ export function createSagaService({
             );
             succeeded = true;
             completedStepIds.push(step.stepId);
+            emitTrace(context, executionId, 'COMPENSATION_COMPLETED', step.stepId, 'COMPENSATED', {
+              attempt: attemptNumber,
+              maxRetries,
+              durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+              completedSteps: completedStepIds.length,
+            });
             logger?.info?.(
               {
                 tenantId: requireTenantContext(context),
@@ -471,6 +503,20 @@ export function createSagaService({
               {
                 'compensation.status': isLastAttempt ? 'FAILED' : 'RUNNING',
                 'compensation.lastError': sanitized,
+              },
+            );
+            emitTrace(
+              context,
+              executionId,
+              'COMPENSATION_FAILED',
+              step.stepId,
+              isLastAttempt ? 'FAILED' : 'COMPENSATING',
+              {
+                attempt: attemptNumber,
+                maxRetries,
+                durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+                error: sanitized,
+                compensationStatus: isLastAttempt ? 'FAILED' : 'RUNNING',
               },
             );
 

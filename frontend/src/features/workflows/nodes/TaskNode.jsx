@@ -10,6 +10,7 @@ export default function TaskNode({ data, selected }) {
       meta={TASK_ACTION_LABELS[data.action] ?? 'Action not set'}
       selected={selected}
       hasIssue={data.hasIssue}
+      executionStatus={data.executionStatus}
     >
       <Handle type="target" position={Position.Left} className="wf-handle wf-handle--in" />
       <Handle type="source" position={Position.Right} className="wf-handle wf-handle--out" />

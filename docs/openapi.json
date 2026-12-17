@@ -1584,6 +1584,83 @@
         }
       }
     },
+    "/executions/{executionId}/trace-ticket": {
+      "post": {
+        "tags": [
+          "Executions"
+        ],
+        "summary": "Issue a short-lived single-use WebSocket trace ticket",
+        "description": "Requires executions:read. Verifies that the execution belongs to the verified tenant, then issues a short-lived, single-use ticket bound to the tenant and API key. Use it in the Sec-WebSocket-Protocol header as wf-ticket.<ticket> together with wf-trace.v1 when opening /api/v1/ws/executions. Never send raw API keys in the WebSocket URL. See docs/websocket-protocol.md.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "executionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Short-lived trace connection ticket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/TraceTicket"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "Execution not found for the verified tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "code": "NOT_FOUND",
+                    "message": "Execution not found for the verified tenant."
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed. Error details identify the field or graph issue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/executions/{executionId}/cancel": {
       "post": {
         "tags": [
@@ -2313,6 +2390,27 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "TraceTicket": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "description": "Single-use opaque connection ticket."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresInMs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "protocolVersion": {
+            "type": "string",
+            "example": "v1"
           }
         }
       },

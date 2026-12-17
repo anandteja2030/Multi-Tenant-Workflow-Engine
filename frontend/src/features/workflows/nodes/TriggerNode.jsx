@@ -10,6 +10,7 @@ export default function TriggerNode({ data, selected }) {
       meta={TRIGGER_EVENT_LABELS[data.triggerType] ?? 'Event not set'}
       selected={selected}
       hasIssue={data.hasIssue}
+      executionStatus={data.executionStatus}
     >
       <Handle type="source" position={Position.Right} className="wf-handle wf-handle--out" />
     </NodeShell>

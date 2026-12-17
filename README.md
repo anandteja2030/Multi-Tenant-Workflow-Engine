@@ -4,16 +4,19 @@ Project 1 of the enterprise web development assignment. The product target is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 complete and Week 2 Tasks 1 and 2 complete.** The
-repository contains the tenant-isolated MongoDB foundation, the visual DAG
-workflow editor, secure tenant API middleware, the Node.js state-machine
-execution engine, and Saga orchestration with compensation. Workflow
-publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB Change
-Streams, distributed workers, and Week 3/4 features are not implemented.
+**Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, and Week 3
+Tasks 1 and 2 complete.** The repository contains the tenant-isolated MongoDB
+foundation, the visual DAG workflow editor, secure tenant API middleware, the
+Node.js state-machine execution engine, Saga orchestration with compensation,
+the isolated transformation sandbox, and live WebSocket execution tracing.
+Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
+Change Streams, Week 3 Task 3, Week 4, distributed workers, and deployment
+preparation are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
-at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`.
+at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`. The live
+trace protocol is in [docs/websocket-protocol.md](docs/websocket-protocol.md).
 
 ## Project overview
 
@@ -49,6 +52,7 @@ Implemented and planned work are listed in separate sections below. Week 2 Task
 | Canvas | `@xyflow/react` (React Flow MIT core), custom nodes and edges | Free, attribution kept visible |
 | API | Node.js 22 or newer, Express 5, Zod 4, Helmet, CORS, Pino | Free, open source |
 | API protection | Node.js `crypto`, `express-rate-limit` in-memory store | Free, no Redis |
+| Live tracing | `ws` WebSocket library on the existing Express HTTP server | Free, open source |
 | Database | MongoDB Atlas M0, Mongoose | Free tier |
 | Testing | Node.js built-in test runner, `mongodb-memory-server`, built-in coverage | Free |
 | CI | GitHub Actions free runners | Free |
@@ -61,6 +65,7 @@ No paid service, paid package, Redis, queue, or infrastructure is used.
 ```mermaid
 flowchart LR
     B[React + React Flow client in memory API key] -->|HTTPS + Authorization: Bearer| API[One Express 5 API instance]
+    B <-->|WSS live execution trace on same server| API
     API -->|serves API, docs, and built React files| B
     API -->|Mongoose tenant-scoped queries| DB[(MongoDB Atlas M0 workflow_engine)]
     API -->|state machine, DAG runner, safe HTTP tasks, Saga compensation| E[Week 2 execution and Saga layer Tasks 1 and 2]
@@ -340,11 +345,78 @@ The sandbox limits are configurable with `SANDBOX_MAX_EXECUTION_TIME_MS`,
 `SANDBOX_MAX_SCRIPT_BYTES`, `SANDBOX_MAX_INPUT_BYTES`,
 `SANDBOX_MAX_OUTPUT_BYTES`, `SANDBOX_MAX_WORKER_MEMORY_MB`,
 `SANDBOX_MAX_CONCURRENT_WORKERS`, `SANDBOX_WORKER_STARTUP_TIMEOUT_MS`, and
-`SANDBOX_WORKER_SHUTDOWN_TIMEOUT_MS`. A timeout terminates the worker. The
-sandbox is thread isolation, not a complete security boundary against hostile
+`SANDBOX_WORKER_SHUTDOWN_TIMEOUT_MS`. A timeout terminates the worker. The sandbox is thread isolation, not a complete security boundary against hostile
 code; it removes process, filesystem, network, and module access from the
 script context, but Worker Threads share a process and native limits still
 apply.
+
+## Week 3 live WebSocket execution tracing
+
+Week 3 Task 2 adds authenticated, tenant-aware live execution tracing without a
+separate service. The `ws` server attaches to the existing Express HTTP server
+at `/api/v1/ws/executions`. The full protocol is in
+[docs/websocket-protocol.md](docs/websocket-protocol.md).
+
+### Authentication and tenant isolation
+
+- Browser clients first call `POST /api/v1/executions/:executionId/trace-ticket`
+  with the normal `Authorization: Bearer <API key>` header and
+  `executions:read` scope.
+- The server checks execution ownership in the verified tenant and issues a
+  short-lived, single-use ticket bound to the tenant, key ID, and scopes.
+- The browser sends the ticket in the WebSocket subprotocol
+  `wf-ticket.<ticket>` together with `wf-trace.v1`. Raw API keys are never put
+  in a WebSocket URL or log line.
+- Every `SUBSCRIBE` verifies the tenant, the `executions:read` scope, and
+  execution ownership again. Cross-tenant or missing IDs return a safe
+  `SUBSCRIPTION_REJECTED` with `EXECUTION_NOT_FOUND`.
+
+### Event protocol and publishing
+
+Events use protocol version `v1` and include `eventId`, `protocolVersion`,
+`type`, `timestamp`, `executionId`, and safe optional `nodeId`, `status`,
+`progress`, and `data`. Supported events cover connection, subscription,
+execution progress, node start/progress/complete/fail/skip, retry scheduled and
+started, Saga compensation start/progress/completion/failure, execution
+completion/failure/cancellation, heartbeat, and connection errors.
+
+One publisher in `backend/src/modules/tracing/` routes events only to
+subscribers of the matching tenant and execution. Events are published after
+the matching MongoDB execution, node, history, or Saga writes. No event is
+broadcast to unrelated executions or tenants. Payloads never include API keys,
+tickets, raw input, HTTP headers, external responses, or node configuration.
+
+### React live tracing and reconnect
+
+The workflow editor now has an **Execution trace** panel. It can start a run,
+list recent executions, subscribe to a selected execution, show progress and
+safe errors, show Saga compensation progress, and display connection state.
+Live node states appear on the existing React Flow canvas as pending, running,
+completed, failed, skipped, or compensating.
+
+When the connection drops, the client shows a reconnecting state, obtains a new
+ticket, and subscribes again. After `SUBSCRIPTION_ACCEPTED`, it re-fetches
+`execution`, `nodes`, `history`, and `saga` from the durable REST API to fill
+gaps. Events are deduplicated by `eventId`. Leaving the editor or stopping
+tracing closes the socket and releases subscriptions.
+
+### Safety limits and limitations
+
+WebSocket limits are configurable with `WS_TRACE_TICKET_TTL_MS`,
+`WS_TRACE_MAX_CONNECTIONS_PER_TENANT`,
+`WS_TRACE_MAX_SUBSCRIPTIONS_PER_CONNECTION`,
+`WS_TRACE_MAX_SUBSCRIPTIONS_PER_TENANT`, `WS_TRACE_HEARTBEAT_INTERVAL_MS`,
+`WS_TRACE_MESSAGE_RATE_WINDOW_MS`, `WS_TRACE_MESSAGE_RATE_MAX`,
+`WS_TRACE_MAX_BUFFERED_BYTES`, and `WS_TRACE_MAX_PAYLOAD_BYTES`. The server
+validates client messages, caps payload size, rate-limits client messages,
+uses a bounded outbound queue, and terminates dead connections with heartbeats.
+
+Delivery is best effort; MongoDB remains the durable record and no guaranteed
+delivery is claimed. Tickets, rate counters, and the publisher are in memory in
+the single API process. No Change Streams, queues, Redis, or additional running
+services are used. `POST /api/v1/executions` still runs synchronously, so a
+subscription must start while an execution is running to see live events; a
+completed execution is still shown through the snapshot and durable reconcile.
 
 ## Week 2 execution engine and Saga orchestration
 
@@ -486,6 +558,7 @@ scope. Cross-tenant execution or Saga IDs return 404.
 | `GET /api/v1/executions/:executionId/history` | `executions:read` | Ordered state transition history. |
 | `GET /api/v1/executions/:executionId/saga` | `executions:read` | Saga status, failure reason, forward steps, compensation steps, attempt history, and compensation summary. |
 | `POST /api/v1/executions/:executionId/cancel` | `executions:write` | Cancel safely from `PENDING` or `WAITING`. Other states return 409 `INVALID_STATE_TRANSITION`. |
+| `POST /api/v1/executions/:executionId/trace-ticket` | `executions:read` | Issue a short-lived, single-use WebSocket trace ticket for the execution. |
 
 Execution responses omit the stored workflow snapshot and internal active lock.
 The API returns metadata, progress, outputs, and sanitized errors only. The
@@ -1023,9 +1096,12 @@ No secrets are needed. It uses no paid services.
 | Week 2 Task 1 | Node.js state-machine execution engine, execution/node/history models, DAG runner, safe HTTP handler, execution APIs, idempotency, timeouts, restart recovery, tests | **Complete** |
 | Week 2 Task 2 | Saga model, forward step persistence, compensation registry, reverse-order compensation, partial compensation reporting, Saga inspection API, tests | **Complete** |
 | Week 2 Task 3 (planned) | MongoDB Change Streams | Not started; await review and approval |
-| Week 3+ (planned) | Distributed workers, queues, scheduled/webhook triggers, and later features | Not started |
+| Week 3 Task 1 | Isolated Worker Thread transformation sandbox | **Complete** |
+| Week 3 Task 2 | Authenticated live WebSocket execution tracing and React canvas states | **Complete** |
+| Week 3 Task 3 (planned) | Later Week 3 work | Not started; await review and approval |
+| Week 4+ (planned) | Distributed workers, queues, scheduled/webhook triggers, deployment, and later features | Not started |
 
-**Stop point:** Week 2 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
-Change Streams) and later work are not started and need explicit approval.
-Preserve the approved architecture: no Redis, no paid services, no paid
-infrastructure, and no database per tenant.
+**Stop point:** Week 3 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
+Change Streams), Week 3 Task 3, Week 4, and deployment work are not started and
+need explicit approval. Preserve the approved architecture: no Redis, no paid
+services, no paid infrastructure, and no database per tenant.

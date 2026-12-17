@@ -18,6 +18,7 @@ export function createExecutionRouter({ controller }) {
   router.get('/:executionId/nodes', requireScope('executions:read'), controller.nodes);
   router.get('/:executionId/history', requireScope('executions:read'), controller.history);
   router.get('/:executionId/saga', requireScope('executions:read'), controller.saga);
+  router.post('/:executionId/trace-ticket', requireScope('executions:read'), controller.traceTicket);
   router.post('/:executionId/cancel', requireScope('executions:write'), controller.cancel);
 
   return router;

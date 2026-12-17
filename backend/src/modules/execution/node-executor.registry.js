@@ -276,6 +276,16 @@ export function createNodeExecutorRegistry(options = {}) {
         fetchImpl,
         sleep,
         now,
+        onRetry: (retry) =>
+          context.onTrace?.({
+            type: retry.phase === 'scheduled' ? 'RETRY_SCHEDULED' : 'RETRY_STARTED',
+            nodeId,
+            data: {
+              attempt: retry.attempt,
+              maxRetries: retry.maxRetries,
+              ...(retry.delayMs !== undefined ? { delayMs: retry.delayMs } : {}),
+            },
+          }),
       });
       return {
         output: {

@@ -9,6 +9,7 @@ export default function EndNode({ data, selected }) {
       meta={data.summary?.trim() ? data.summary : 'Workflow ends'}
       selected={selected}
       hasIssue={data.hasIssue}
+      executionStatus={data.executionStatus}
     >
       <Handle type="target" position={Position.Left} className="wf-handle wf-handle--in" />
     </NodeShell>

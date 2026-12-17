@@ -43,6 +43,7 @@ export function createExecutionEngine({
   sagaService,
   registry,
   logger,
+  tracePublisher,
   executionTimeoutMs,
   now = () => new Date(),
   nowMs = () => Date.now(),
@@ -58,11 +59,66 @@ export function createExecutionEngine({
     };
   }
 
+  async function traceNode(context, execution, type, nodeId, status, data = {}) {
+    if (!tracePublisher) return null;
+    const tenantId = requireTenantContext(context);
+    const totalNodes = execution.workflowSnapshot.nodes.length;
+    const state = await progressFor(context, execution, totalNodes);
+    tracePublisher.publish({
+      tenantId,
+      executionId: execution.executionId,
+      type,
+      nodeId,
+      status,
+      progress: state.progress,
+      data: {
+        ...data,
+        retryCount: state.retry.totalRetries,
+      },
+    });
+    return state;
+  }
+
+  async function traceProgress(context, execution, nodeId, status, state = null) {
+    if (!tracePublisher) return;
+    const tenantId = requireTenantContext(context);
+    const current =
+      state ??
+      (await progressFor(context, execution, execution.workflowSnapshot.nodes.length));
+    tracePublisher.publish({
+      tenantId,
+      executionId: execution.executionId,
+      type: 'NODE_PROGRESS_UPDATED',
+      nodeId: nodeId ?? null,
+      status,
+      progress: current.progress,
+      data: { retryCount: current.retry.totalRetries },
+    });
+  }
+
+  async function skipPendingWithTrace(context, execution, reason) {
+    const nodeExecutions = await nodeExecutionRepository.listByExecution(
+      context,
+      execution.executionId,
+    );
+    const pendingIds = nodeExecutions
+      .filter((item) => item.status === 'PENDING')
+      .map((item) => item.nodeId);
+    await nodeExecutionRepository.skipPending(context, execution.executionId, reason);
+
+    for (const nodeId of pendingIds) {
+      const state = await traceNode(context, execution, 'NODE_SKIPPED', nodeId, 'SKIPPED', {
+        skipReason: reason,
+      });
+      await traceProgress(context, execution, nodeId, 'SKIPPED', state);
+    }
+  }
+
   async function handleFailure(context, execution, failure, failedNodeId, prepared) {
     const tenantId = requireTenantContext(context);
     const executionId = execution.executionId;
 
-    await nodeExecutionRepository.skipPending(context, executionId, 'upstream_failed');
+    await skipPendingWithTrace(context, execution, 'upstream_failed');
     const saga = await sagaService.getSagaRecord(context, executionId);
     const requiredSteps = getRequiredCompensationSteps(saga);
     const { progress, retry } = await progressFor(
@@ -285,6 +341,7 @@ export function createExecutionEngine({
             status: 'RUNNING',
             startedAt: now(),
           });
+          await traceNode(context, execution, 'NODE_STARTED', node.id, 'RUNNING');
 
           if (node.type === 'task') {
             await sagaService.beginForwardStep(context, {
@@ -311,6 +368,16 @@ export function createExecutionEngine({
               nodeId: node.id,
               input: execution.input ?? {},
               deadlineAt,
+              onTrace: (traceEvent) => {
+                tracePublisher?.publish({
+                  tenantId,
+                  executionId,
+                  type: traceEvent.type,
+                  nodeId: traceEvent.nodeId ?? node.id,
+                  status: 'RUNNING',
+                  data: traceEvent.data,
+                });
+              },
             });
 
             if (nowMs() > deadlineAt) {
@@ -373,6 +440,15 @@ export function createExecutionEngine({
               error: { code: failure.code, message: failure.message },
               retryCount,
             });
+            const failedState = await traceNode(
+              context,
+              execution,
+              'NODE_FAILED',
+              node.id,
+              'FAILED',
+              { error: failure, retryCount },
+            );
+            await traceProgress(context, execution, node.id, 'FAILED', failedState);
 
             if (stepStarted) {
               await sagaService.failForwardStep(context, {
@@ -403,15 +479,20 @@ export function createExecutionEngine({
             output: outcome.output ?? null,
             retryCount: outcome.retryCount ?? 0,
           });
+          const completedState = await traceNode(
+            context,
+            execution,
+            'NODE_COMPLETED',
+            node.id,
+            'COMPLETED',
+            { retryCount: outcome.retryCount ?? 0 },
+          );
+          await traceProgress(context, execution, node.id, 'COMPLETED', completedState);
           executed.add(node.id);
           currentNodeId = nextNodeId;
         }
 
-        await nodeExecutionRepository.skipPending(
-          context,
-          executionId,
-          'branch_not_taken',
-        );
+        await skipPendingWithTrace(context, execution, 'branch_not_taken');
         const saga = await sagaService.getSagaRecord(context, executionId);
         if (saga && saga.status === 'RUNNING') {
           await sagaService.completeSaga(context, executionId);
@@ -479,14 +560,25 @@ export function createExecutionEngine({
         };
 
         if (activeNode && !executed.has(activeNode.id)) {
-          await nodeExecutionRepository
+          const updated = await nodeExecutionRepository
             .updateNode(context, executionId, activeNode.id, {
               status: 'FAILED',
               completedAt: now(),
               error: { code: failure.code, message: failure.message },
               retryCount: 0,
             })
-            .catch(() => {});
+            .catch(() => null);
+          if (updated) {
+            const failedState = await traceNode(
+              context,
+              execution,
+              'NODE_FAILED',
+              activeNode.id,
+              'FAILED',
+              { error: failure, retryCount: 0 },
+            );
+            await traceProgress(context, execution, activeNode.id, 'FAILED', failedState);
+          }
           if (stepStarted && activeNode.type === 'task') {
             await sagaService
               .failForwardStep(context, {
