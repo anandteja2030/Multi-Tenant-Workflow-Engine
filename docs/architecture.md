@@ -4,12 +4,13 @@
 database foundation, visual workflow canvas, and secure tenant API middleware
 are implemented. Week 2 Tasks 1 and 2 (state-machine execution and Saga
 compensation), Week 3 Tasks 1 to 3 (transformation sandbox, live WebSocket
-tracing, durable retries, and DLQ), and Week 4 Task 1 (role-based admin
-dashboard and analytics) extend the same architecture and are implemented.
-Workflow publishing, immutable versions, Week 2 Task 3 Change Streams, workers,
-Week 4 Tasks 2 and 3, and deployment are not implemented. This document remains
-the authority for implementation decisions; see the implementation notes at
-the end.
+tracing, durable retries, and DLQ), Week 4 Task 1 (role-based admin
+dashboard and analytics), and Week 4 Task 2 (local concurrent workflow stress
+benchmarks and measurement instrumentation) extend the same architecture and
+are implemented. Workflow publishing, immutable versions, Week 2 Task 3 Change
+Streams, workers, Week 4 Task 3, and deployment are not implemented. This
+document remains the authority for implementation decisions; see the
+implementation notes at the end.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB
 Atlas M0 and Render Free. It is not a guaranteed always-on production service.
@@ -781,8 +782,8 @@ review and approval.
   queue guarantees. The synchronous start API can leave a retry to the
   background scheduler after returning `WAITING`. Replay safety for external
   effects depends on the external service honoring `Idempotency-Key`. No Redis
-  or Change Streams is added. The Week 4 dashboard is covered in Section 16;
-  Week 4 Tasks 2 and 3 and deployment work are not added.
+  or Change Streams is added. Week 4 Task 1 is covered in Section 16 and Week 4
+  Task 2 in Section 17; Week 4 Task 3 and deployment work are not added.
 
 ## 16. Week 4 Task 1 implementation note
 
@@ -830,4 +831,50 @@ review and approval.
   empty, forbidden, and error states.
 - **Limitations:** quotas are not enforced; no worker pool metrics exist;
   platform queries are cross-tenant by design and require platform-admin
-  permission; Week 4 Tasks 2 and 3 and deployment are not started.
+  permission; Week 4 Task 2 is covered in Section 17; Week 4 Task 3 and
+  deployment are not started.
+
+## 17. Week 4 Task 2 implementation note
+
+- **Load harness:** `load-tests/` contains the k6 script
+  (`load-tests/k6/workflow-load.js`), a Node.js companion runner
+  (`load-tests/run-profile.mjs`, `load-tests/run-suite.mjs`), workflow builders
+  and isolated seeding (`load-tests/lib/workflows.mjs`), a safe local mock
+  external server (`load-tests/lib/mock-external.mjs`), 14 bounded profiles
+  (`load-tests/lib/profiles.mjs`), process/runtime-metrics helpers
+  (`load-tests/lib/runtime.mjs`), persisted-state analysis
+  (`load-tests/lib/analysis.mjs`), a WebSocket scenario
+  (`load-tests/lib/websocket-scenario.mjs`), and a restart-recovery scenario
+  (`load-tests/lib/recovery-scenario.mjs`).
+- **Isolation and safety:** the runner refuses non-local MongoDB URIs and
+  databases not named `workflow_engine_loadtest_*`; each run starts an
+  ephemeral `mongodb-memory-server`, seeds only that database, uses temporary
+  API keys and load-test rate limits for the spawned API process, runs bounded
+  profiles, monitors memory/RSS with a safety stop, and deletes temporary
+  manifests, keys, and logs. No real credentials or paid services are used.
+- **Measurement:** `backend/src/observability/runtime-metrics.js` is enabled only
+  when `LOAD_TEST_METRICS_FILE` is set. It records event-loop delay, CPU and
+  memory, MongoDB command latency via command monitoring, connection-pool events,
+  sandbox worker/rejection counters, and WebSocket connection/subscription
+  gauges. `MONGODB_MAX_POOL_SIZE` (default 10) and
+  `EXECUTION_AUTO_DRIVE_RETRIES` (default true) are env-gated configuration
+  with defaults that preserve existing behavior.
+- **Configuration fix:** `backend/src/modules/execution/node-executor.registry.js`
+  now passes the configured `SANDBOX_*` limits into the sandbox manager. Before
+  this fix the variables were parsed but ignored and the sandbox always used 2
+  workers. Defaults remain unchanged.
+- **Measured results:** final local JSON reports are in
+  `load-tests/reports/local/` and the full analysis is in
+  `docs/performance-report.md`. The `p1000` profile demonstrated 1,000
+  concurrent executing pipelines locally with 100% expected outcomes; more
+  than 1,000 was not tested. A pool-size experiment (pool 50 on an earlier
+  2 vCPU / 4 GiB host) degraded latency and throughput and was not adopted;
+  pool 10 remains the default. No Redis, paid queue, paid database, or paid
+  infrastructure was added, and no architecture change was made.
+- **Limitations:** all results are local, from an ephemeral standalone MongoDB
+  sharing a 4 vCPU / 8 GiB VM with k6; no production deployment load test was
+  run. Change Streams are not implemented, so Change Stream lag is N/A.
+  Measurement instrumentation adds test-only overhead in load runs. The
+  synchronous single-process execution model, sequential retry scheduler, and
+  sandbox worker limit/rejection behavior are the measured limits; no
+  distributed workers or queues were added.

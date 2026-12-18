@@ -25,6 +25,10 @@ const envSchema = z.object({
       'MONGODB_DB_NAME may contain only letters, numbers, underscores, and hyphens.',
     )
     .default('workflow_engine'),
+  // Connection pool size for the single API process. Defaults to 10.
+  MONGODB_MAX_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  // Optional load-test-only metrics sink. No HTTP endpoint is exposed.
+  LOAD_TEST_METRICS_FILE: z.string().trim().min(1).max(500).optional(),
 
   // Workflow graph limits. Defaults match the approved architecture.
   WORKFLOW_MAX_NODES: z.coerce.number().int().min(1).max(500).default(100),
@@ -33,6 +37,12 @@ const envSchema = z.object({
   // Week 2 execution engine bounds. These are hard caps; individual HTTP tasks
   // can request smaller values in their validated node configuration.
   EXECUTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),
+  // Default true keeps the synchronous API behavior. Load tests can set false
+  // to exercise durable waiting executions through the retry scheduler.
+  EXECUTION_AUTO_DRIVE_RETRIES: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
   HTTP_TASK_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
   HTTP_TASK_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(0),
   HTTP_TASK_RETRY_BACKOFF_MS: z.coerce.number().int().min(0).max(5_000).default(50),

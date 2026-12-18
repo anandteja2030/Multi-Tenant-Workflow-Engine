@@ -1,0 +1,316 @@
+{
+  "profile": "recovery",
+  "label": "Restart recovery and retry scheduler",
+  "description": "Kill the API during one long delay execution and one waiting retry, restart it, and verify interrupted-execution recovery plus scheduler resume latency.",
+  "generatedAt": "2026-12-18T04:40:20.432Z",
+  "concurrencyDefinition": {
+    "metric": "Single forced restart with one running long-delay execution and one WAITING durable retry execution.",
+    "submitted": "Two API execution submissions",
+    "active": "One interrupted execution and one waiting retry",
+    "executing": "One 5-second delay execution before SIGKILL",
+    "waiting": "One transient HTTP retry in WAITING before SIGKILL",
+    "completed": "Terminal persisted statuses after restart and retry scheduler resume",
+    "targetConnections": 0
+  },
+  "environment": {
+    "hostname": "local-sandbox",
+    "platform": "linux",
+    "release": "node v24.22.1",
+    "kernel": "Linux 4.19.0-gvisor x86_64",
+    "cpuCount": 4,
+    "cpuModel": "unknown",
+    "totalMemoryBytes": 8589934592,
+    "freeMemoryAtStartBytes": 8368783360,
+    "nodeVersion": "v24.22.1",
+    "npmVersion": null,
+    "loadTestStartedAt": "2026-12-18T04:40:20.092Z",
+    "database": {
+      "engine": "MongoDB",
+      "version": "db version v8.3.16",
+      "package": "mongodb-memory-server",
+      "tier": "local ephemeral standalone (wiredTiger), no replica set",
+      "dbNamePattern": "workflow_engine_loadtest_<pid>_<time>",
+      "connectionPoolSize": 10
+    }
+  },
+  "applicationConfig": {
+    "nodeEnv": "production",
+    "apiPort": "ephemeral local port",
+    "profile": "recovery",
+    "rateLimitOverrides": {
+      "ipMaxPerMinute": 100000,
+      "tenantMaxPerMinute": 100000,
+      "note": "In-memory rate limits are raised only for the load run so HTTP 429 does not mask application capacity. Production defaults remain 100 IP and 60 tenant/key per minute."
+    },
+    "mongodbMaxPoolSize": 10,
+    "executionTimeoutMs": 30000,
+    "autoDriveRetries": "true",
+    "retrySchedulerPollIntervalMs": 1000,
+    "retrySchedulerBatchSize": 20,
+    "sandboxMaxConcurrentWorkers": 2,
+    "webSocketLimits": {
+      "maxConnectionsPerTenant": 20,
+      "maxSubscriptionsPerConnection": 20,
+      "maxSubscriptionsPerTenant": 100,
+      "messageRateMax": 30
+    },
+    "runtimeMetrics": "Enabled only by LOAD_TEST_METRICS_FILE. MongoDB command monitoring and event-loop delay sampling add measurement overhead.",
+    "loadTool": {
+      "name": "Node.js + ws",
+      "version": "v24.22.1"
+    }
+  },
+  "seedDataset": {
+    "tenants": 1,
+    "workflowsPerTenant": 2,
+    "workflowCount": 2,
+    "workflowKinds": [
+      "recovery_long",
+      "recovery_retry"
+    ],
+    "seedPattern": [
+      "recovery_long",
+      "recovery_retry"
+    ]
+  },
+  "durationMs": 2242,
+  "recovery": {
+    "startedAt": "2026-12-18T04:40:20.973Z",
+    "killedAt": "2026-12-18T04:40:21.110Z",
+    "restartedAt": "2026-12-18T04:40:21.371Z",
+    "observedEnd": "2026-12-18T04:40:23.014Z",
+    "startedAtMs": 1797568820973,
+    "observedEndMs": 1797568823014,
+    "killAtMs": 1797568821110,
+    "restartAtMs": 1797568821371,
+    "restartReadyMs": 525,
+    "crashHttpResults": [
+      {
+        "networkError": "fetch failed"
+      },
+      {
+        "networkError": "fetch failed"
+      }
+    ],
+    "longDelayExecution": {
+      "workflowId": "6b24b9340cb83d5257d19da7",
+      "executionId": "b5b9d9a8-3ea4-47c1-9bcf-6357702a97dc",
+      "statusBeforeKill": "RUNNING",
+      "finalStatus": "FAILED",
+      "errorCode": "EXECUTION_INTERRUPTED",
+      "completedAt": "2026-12-18T04:40:21.857Z",
+      "interruptedRecoveryWorked": true
+    },
+    "waitingRetryExecution": {
+      "workflowId": "6b24b9340cb83d5257d19da8",
+      "executionId": "790c6e43-6d6c-4ba1-a3be-2242876265e1",
+      "statusBeforeKill": "WAITING",
+      "finalStatus": "COMPLETED",
+      "errorCode": "HTTP_TASK_FAILED",
+      "completedAt": "2026-12-18T04:40:22.938Z",
+      "completionMsAfterRestart": 1567,
+      "schedulerResumeWorked": true
+    }
+  },
+  "persisted": {
+    "executions": {
+      "total": 2,
+      "terminal": 2,
+      "leftoverActive": 0,
+      "byStatus": {
+        "COMPLETED": 1,
+        "FAILED": 1
+      },
+      "peakConcurrentExecuting": 2,
+      "peakConcurrentActive": 2,
+      "reportedRetryAttempts": 1
+    },
+    "executionDurationMs": {
+      "count": 2,
+      "minMs": 814,
+      "averageMs": 1353,
+      "p50Ms": 1353,
+      "p95Ms": 1838.1,
+      "p99Ms": 1881.22,
+      "maxMs": 1892
+    },
+    "nodeDurationMs": {
+      "count": 4,
+      "minMs": 3,
+      "averageMs": 467.5,
+      "p50Ms": 3.5,
+      "p95Ms": 1581.6,
+      "p99Ms": 1804.32,
+      "maxMs": 1860
+    },
+    "nodeDurationMsByType": {
+      "trigger": {
+        "count": 2,
+        "minMs": 3,
+        "averageMs": 3,
+        "p50Ms": 3,
+        "p95Ms": 3,
+        "p99Ms": 3,
+        "maxMs": 3
+      },
+      "task:http_request": {
+        "count": 1,
+        "minMs": 1860,
+        "averageMs": 1860,
+        "p50Ms": 1860,
+        "p95Ms": 1860,
+        "p99Ms": 1860,
+        "maxMs": 1860
+      },
+      "end": {
+        "count": 1,
+        "minMs": 4,
+        "averageMs": 4,
+        "p50Ms": 4,
+        "p95Ms": 4,
+        "p99Ms": 4,
+        "maxMs": 4
+      }
+    },
+    "nodes": {
+      "total": 4,
+      "byStatus": {
+        "COMPLETED": 4
+      }
+    },
+    "retries": {
+      "records": 1,
+      "byStatus": {
+        "COMPLETED": 1
+      },
+      "retriedAttempts": 1,
+      "retryWaitMs": {
+        "count": 1,
+        "minMs": 1796,
+        "averageMs": 1796,
+        "p50Ms": 1796,
+        "p95Ms": 1796,
+        "p99Ms": 1796,
+        "maxMs": 1796
+      },
+      "schedulerLagMs": {
+        "count": 1,
+        "minMs": 296,
+        "averageMs": 296,
+        "p50Ms": 296,
+        "p95Ms": 296,
+        "p99Ms": 296,
+        "maxMs": 296
+      }
+    },
+    "dlq": {
+      "createdInWindow": 0,
+      "byStatus": {},
+      "byCategory": {}
+    },
+    "sagas": {
+      "total": 2,
+      "byStatus": {
+        "FAILED": 1,
+        "COMPLETED": 1
+      },
+      "compensationRate": 0
+    }
+  },
+  "serverMetricsBeforeKill": null,
+  "serverMetricsAfterRestart": {
+    "sampleCount": 2,
+    "windowStart": "2026-12-18T04:40:22.829Z",
+    "windowEnd": "2026-12-18T04:40:23.216Z",
+    "eventLoopDelayMs": {
+      "averageMeanMs": 10.79,
+      "peakMeanMs": 10.95,
+      "peakP95Ms": 11.09,
+      "peakP99Ms": 26.92,
+      "maxMs": 26.92
+    },
+    "cpu": {
+      "averagePercentOfOneCore": 24.51,
+      "peakPercentOfOneCore": 31.01,
+      "totalCpuMs": 300
+    },
+    "memory": {
+      "rssAverageBytes": 213065728,
+      "rssMaxBytes": 215818240,
+      "heapUsedMaxBytes": 38707040
+    },
+    "mongo": {
+      "commands": {
+        "count": 97,
+        "failed": 0,
+        "averageMs": 0.57,
+        "p50Ms": 0.5,
+        "p95Ms": 1.5,
+        "p99Ms": 2.39,
+        "maxMs": 2.39
+      },
+      "byCommand": {
+        "find": {
+          "count": 73,
+          "failed": 0,
+          "averageMs": 0.48,
+          "p50Ms": 0.5,
+          "p95Ms": 1,
+          "p99Ms": 1.44,
+          "maxMs": 1.44
+        },
+        "findAndModify": {
+          "count": 19,
+          "failed": 0,
+          "averageMs": 0.93,
+          "p50Ms": 0.8,
+          "p95Ms": 2.39,
+          "p99Ms": 2.39,
+          "maxMs": 2.39
+        },
+        "insert": {
+          "count": 3,
+          "failed": 0,
+          "averageMs": 0.37,
+          "p50Ms": 0.4,
+          "p95Ms": 0.45,
+          "p99Ms": 0.45,
+          "maxMs": 0.45
+        },
+        "update": {
+          "count": 2,
+          "failed": 0,
+          "averageMs": 0.64,
+          "p50Ms": 0.6,
+          "p95Ms": 0.68,
+          "p99Ms": 0.68,
+          "maxMs": 0.68
+        }
+      },
+      "pool": {
+        "maxPoolSize": 10,
+        "maxCheckedOut": 2,
+        "checkOutFailedTotal": 0
+      }
+    },
+    "sandbox": {
+      "activeWorkersAtEnd": 0,
+      "peakWorkers": 0,
+      "workersStarted": 0,
+      "concurrencyRejections": 0
+    },
+    "webSocket": {
+      "activeConnectionsAtEnd": 0,
+      "peakConnections": 0,
+      "activeSubscriptionsAtEnd": 0,
+      "peakSubscriptions": 0
+    }
+  },
+  "mockExternal": {
+    "requestCount": 2,
+    "countsByPath": {
+      "/flaky": 2
+    },
+    "distinctFlakyKeys": 1
+  }
+}

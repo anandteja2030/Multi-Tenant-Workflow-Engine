@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger, redactSensitiveText } from './config/logger.js';
 import { connectDatabase, disconnectDatabase, getDatabase } from './db/connection.js';
+import { startRuntimeMetrics } from './observability/runtime-metrics.js';
 import { recoverInterruptedExecutionsForAllTenants } from './modules/execution/recovery.js';
 import { attachExecutionTraceGateway } from './modules/tracing/trace.gateway.js';
 import { createRetryScheduler } from './modules/reliability/retry.scheduler.js';
@@ -19,14 +20,22 @@ if (!env.MONGODB_URI) {
 }
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
-const app = createApp();
+const app = createApp({
+  executionConfig: { autoDriveRetries: env.EXECUTION_AUTO_DRIVE_RETRIES },
+});
 let server = null;
 let traceGateway = null;
 let retryScheduler = null;
+let runtimeMetrics = null;
 let shuttingDown = false;
 
 async function start() {
   await connectDatabase();
+  runtimeMetrics = startRuntimeMetrics({
+    connection: getDatabase().connection,
+    outputPath: env.LOAD_TEST_METRICS_FILE,
+    logger,
+  });
 
   try {
     const recovered = await recoverInterruptedExecutionsForAllTenants(getDatabase().models, {
@@ -118,6 +127,10 @@ async function shutdown(signal) {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections?.();
       });
+    }
+    if (runtimeMetrics) {
+      runtimeMetrics.stop();
+      runtimeMetrics = null;
     }
     await disconnectDatabase();
   } catch (error) {

@@ -5,15 +5,17 @@ multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
 **Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, Week 3
-Tasks 1, 2, and 3 complete, and Week 4 Task 1 complete.** The repository
+Tasks 1, 2, and 3 complete, and Week 4 Tasks 1 and 2 complete.** The repository
 contains the tenant-isolated MongoDB foundation, the visual DAG workflow editor,
 secure tenant API middleware, the Node.js state-machine execution engine, Saga
 orchestration with compensation, the isolated transformation sandbox, live
 WebSocket execution tracing, durable configurable retries with a tenant-scoped
-dead-letter queue, and a role-based administration dashboard with tenant
-quotas, failure heatmaps, and execution-processing latency analytics.
+dead-letter queue, a role-based administration dashboard with tenant
+quotas, failure heatmaps, and execution-processing latency analytics, and a
+local k6-based concurrent workflow stress suite with measured performance
+reports.
 Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
-Change Streams, Week 4 Tasks 2 and 3, distributed workers, and deployment
+Change Streams, Week 4 Task 3, distributed workers, and deployment
 preparation are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
@@ -23,7 +25,9 @@ trace protocol is in [docs/websocket-protocol.md](docs/websocket-protocol.md).
 Retry policy, DLQ lifecycle, scheduling, and replay safety are documented in
 [docs/retries-and-dlq.md](docs/retries-and-dlq.md). Administrator roles,
 quotas, metrics, analytics endpoints, and dashboard behavior are documented in
-[docs/admin-dashboard.md](docs/admin-dashboard.md).
+[docs/admin-dashboard.md](docs/admin-dashboard.md). The Week 4 Task 2 stress
+suite and results are documented in [load-tests/README.md](load-tests/README.md)
+and [docs/performance-report.md](docs/performance-report.md).
 
 ## Project overview
 
@@ -56,6 +60,11 @@ Week 1 delivers three working layers:
    permissions, tenant quota configuration and live usage, bounded UTC failure
    heatmaps, exact latency summaries, paginated sanitized failures, and a
    responsive React dashboard at `/admin`.
+7. **Week 4 Task 2 concurrent workflow stress suite:** an open-source k6 load
+   harness with a Node.js companion runner, isolated local MongoDB seeding,
+   safe mock external services, 14 bounded profiles, runtime metrics, persisted
+   state analysis, WebSocket and restart-recovery scenarios, and committed local
+   JSON reports plus a detailed performance report.
 
 Implemented and planned work are listed in separate sections below. Week 2 Task
 3 (MongoDB Change Streams) is deliberately not implemented.
@@ -550,6 +559,35 @@ Ranges default to the last 7 days, allow at most 31 days, and allow hourly
 buckets only up to 7 days. Platform overview reports `workflowsTotal: null` on
 purpose to avoid an unbounded platform-wide workflow scan; per-tenant workflow
 counts are returned by the paginated tenant rows.
+
+## Week 4 concurrent workflow stress tests (Task 2)
+
+Week 4 Task 2 adds a local k6-based stress suite in `load-tests/` and a detailed
+performance report in [docs/performance-report.md](docs/performance-report.md).
+Full commands, safety rules, profiles, and environment variables are in
+[load-tests/README.md](load-tests/README.md).
+
+- The suite uses k6 v2.4.0 for HTTP load and a Node.js companion harness for
+  isolated `mongodb-memory-server` seeding, a local mock external server, API
+  process control, runtime metrics, persisted-state analysis, WebSocket
+  tracing, and restart recovery. It uses no real credentials and no paid
+  services.
+- Profiles cover baseline, ramp, 100, 500, and 1,000 concurrent pipelines,
+  sustained load, burst, failure-heavy retries/Saga compensation/DLQ, durable
+  retry scheduler, sandbox workers and overload, WebSocket subscribers, and
+  restart recovery.
+- The `p1000` final local run demonstrated **1,000 concurrent executing
+  pipelines**: 1,312 submitted, peak 1,000 active / 1,000 executing, 100% HTTP
+  success, 100% expected outcomes, all 1,312 `COMPLETED`, and 0 leftover active
+  executions. More than 1,000 was not tested. These are local results only; no
+  deployed production load test was run.
+- Change Streams are not implemented, so Change Stream lag is reported as N/A.
+- The suite runs separately from `npm test`:
+
+```bash
+K6_BIN=/path/to/k6 node load-tests/run-profile.mjs --profile p1000
+K6_BIN=/path/to/k6 node load-tests/run-suite.mjs
+```
 
 ## Week 2 execution engine and Saga orchestration
 
@@ -1064,6 +1102,7 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `CLIENT_ORIGIN` | Allowed CORS browser origin; default `http://localhost:5173` |
 | `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by the API server |
 | `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
+| `backend/.env` | `MONGODB_MAX_POOL_SIZE` | MongoDB connection pool size; default `10` (range 1 to 100) |
 | `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
 | `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
 | `backend/.env` | `EXECUTION_TIMEOUT_MS` | Overall execution timeout in milliseconds; default `30000` (range 100 to 300000) |
@@ -1073,6 +1112,8 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `RETRY_CLAIM_TTL_MS` | Retry claim lifetime before uncertain takeover; default `60000` (range 1000 to 600000) |
 | `backend/.env` | `RETRY_SCHEDULER_POLL_INTERVAL_MS` | MongoDB retry scheduler poll interval; default `1000` (range 100 to 60000) |
 | `backend/.env` | `RETRY_SCHEDULER_BATCH_SIZE` | Maximum due retries claimed per tenant per poll; default `20` (range 1 to 100) |
+| `backend/.env` | `EXECUTION_AUTO_DRIVE_RETRIES` | Drive scheduled retries inline in the execution request; default `true`; set `false` to let the background scheduler own them |
+| `backend/.env` | `LOAD_TEST_METRICS_FILE` | Optional writable JSONL path for load-test runtime metrics; disabled when unset |
 | `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required; at least 32 characters |
 | `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
 | `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP limit window in milliseconds; default `60000` |
@@ -1136,6 +1177,10 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
 - Frontend tests run with Node's test runner against the pure validation,
   transfer, layout, Zustand store, trace-state, and admin-dashboard state
   modules, including loading, empty, error, forbidden, and pagination states.
+- The Week 4 Task 2 load harness in `load-tests/` is run with k6 and the Node
+  runner, not by `npm test`. Its committed reports are in
+  `load-tests/reports/local/`; existing backend and frontend tests cover the
+  runtime-metrics and configuration changes.
 
 ## GitHub Actions CI
 
@@ -1202,8 +1247,8 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Task 1 are
-  implemented. Week 2 Task 3 (MongoDB Change Streams), Week 4 Tasks 2 and 3,
+- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Tasks 1 and 2 are
+  implemented. Week 2 Task 3 (MongoDB Change Streams), Week 4 Task 3,
   distributed workers, queues, scheduled jobs, webhook ingestion, and deployment
   are not implemented.
 - Workflow publishing, immutable `workflowversions`, a publish validation
@@ -1256,9 +1301,16 @@ No secrets are needed. It uses no paid services.
   roles and permissions are always derived on the server.
 - Quotas are displayed and monitored only; they are not enforced in Week 4
   Task 1.
-- There is no separate worker pool, so worker utilization and active worker
-  count are not reported. Metrics describe execution-processing latency and
-  scheduler waits from persisted records.
+- There is no separate worker pool for workflow execution, so worker
+  utilization and active worker count are not reported. Metrics describe
+  execution-processing latency and scheduler waits from persisted records.
+- Load-test results are local only: an ephemeral standalone MongoDB and k6
+  share one 4 vCPU / 8 GiB VM. They are not production results. The suite
+  demonstrates 1,000 concurrent executing pipelines; more than 1,000 was not
+  tested. Change Streams are not implemented, so Change Stream lag is N/A.
+- The retry scheduler is sequential, and sandbox workers reject new work above
+  their concurrency limit rather than queueing. Both limits are measured in
+  `docs/performance-report.md`.
 - Platform overview reports `workflowsTotal: null` to avoid an unbounded
   platform-wide workflow scan. Platform admins can read per-tenant workflow
   counts from the paginated tenant rows.
@@ -1283,10 +1335,11 @@ No secrets are needed. It uses no paid services.
 | Week 3 Task 2 | Authenticated live WebSocket execution tracing and React canvas states | **Complete** |
 | Week 3 Task 3 | Durable MongoDB retry scheduling, failure classification, tenant-scoped DLQ, authorized replay, retry/DLQ tracing, tests, docs | **Complete** |
 | Week 4 Task 1 | Role-based admin dashboard, tenant quotas and usage, failure heatmaps, analytics endpoints and indexes, execution latency, frontend dashboard, tests, docs | **Complete** |
-| Week 4 Tasks 2 and 3 (planned) | Later Week 4 tasks | Not started; await review and approval |
+| Week 4 Task 2 | k6-based concurrent workflow stress suite, runtime metrics, 14 profiles, local measurements, bottleneck analysis, performance report, docs | **Complete** |
+| Week 4 Task 3 (planned) | Later Week 4 task | Not started; await review and approval |
 | Week 4+ (planned) | Distributed workers, queues, scheduled/webhook triggers, deployment, and later features | Not started |
 
-**Stop point:** Week 4 Task 1 is complete. Week 2 Task 3 (MongoDB Change
-Streams), Week 4 Tasks 2 and 3, and deployment work are not started and need
+**Stop point:** Week 4 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
+Change Streams), Week 4 Task 3, and deployment work are not started and need
 explicit approval. Preserve the approved architecture: no Redis, no paid
 services, no paid infrastructure, and no database per tenant.

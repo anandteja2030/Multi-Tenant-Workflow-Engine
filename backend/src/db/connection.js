@@ -74,9 +74,11 @@ export async function connectDatabase(options = {}) {
   connecting = (async () => {
     const connection = mongoose.createConnection(uri, {
       dbName,
-      maxPoolSize: 10,
+      maxPoolSize: env.MONGODB_MAX_POOL_SIZE,
       serverSelectionTimeoutMS,
       bufferCommands: false,
+      // Command monitoring has overhead. Enable it only for load-test metrics.
+      monitorCommands: Boolean(env.LOAD_TEST_METRICS_FILE),
     });
 
     connection.on('error', (error) => {

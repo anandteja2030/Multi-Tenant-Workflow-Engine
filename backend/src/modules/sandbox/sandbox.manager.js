@@ -1,5 +1,10 @@
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
+import {
+  noteSandboxConcurrencyRejected,
+  noteSandboxWorkerStarted,
+  noteSandboxWorkerStopped,
+} from '../../observability/runtime-metrics.js';
 import { resolveSandboxConfig } from './sandbox.constants.js';
 import { SandboxError } from './sandbox.errors.js';
 import { serializeJson, isJsonCompatible } from './sandbox.serializer.js';
@@ -58,6 +63,7 @@ export function createSandboxManager(options = {}) {
       : config.maxExecutionTimeMs;
 
     if (activeWorkers.size >= config.maxConcurrentWorkers) {
+      noteSandboxConcurrencyRejected();
       throw new SandboxError(
         'SANDBOX_CONCURRENCY_LIMIT',
         'The sandbox concurrency limit has been reached.',
@@ -80,6 +86,7 @@ export function createSandboxManager(options = {}) {
     });
 
     activeWorkers.add(worker);
+    noteSandboxWorkerStarted();
     const startedAt = Date.now();
 
     return new Promise((resolve, reject) => {
@@ -100,6 +107,7 @@ export function createSandboxManager(options = {}) {
           clearTimeout(executionTimer);
         }
         activeWorkers.delete(worker);
+        noteSandboxWorkerStopped();
         await terminateWorker(worker);
         callback();
       };

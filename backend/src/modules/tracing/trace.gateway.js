@@ -1,6 +1,12 @@
 import { env } from '../../config/env.js';
 import { createVerifiedTenantContext } from '../../db/tenant-context.js';
 import {
+  noteWebSocketConnectionClosed,
+  noteWebSocketConnectionOpened,
+  noteWebSocketSubscriptionAdded,
+  noteWebSocketSubscriptionRemoved,
+} from '../../observability/runtime-metrics.js';
+import {
   TRACE_CLIENT_MESSAGE_TYPES,
   TRACE_EXECUTION_ID_PATTERN,
   TRACE_PROTOCOL_VERSION,
@@ -186,6 +192,7 @@ export function attachExecutionTraceGateway({
     if (!listener) return false;
     listener();
     connection.subscriptions.delete(executionId);
+    noteWebSocketSubscriptionRemoved();
     const tenantId = connection.auth.tenantId;
     const count = subscriptionsByTenant.get(tenantId) ?? 0;
     if (count <= 1) subscriptionsByTenant.delete(tenantId);
@@ -205,6 +212,7 @@ export function attachExecutionTraceGateway({
       releaseSubscription(connection, executionId);
     }
     connections.delete(connection);
+    noteWebSocketConnectionClosed();
     const tenantId = connection.auth.tenantId;
     const count = (connectionsByTenant.get(tenantId) ?? 1) - 1;
     if (count <= 0) connectionsByTenant.delete(tenantId);
@@ -314,6 +322,7 @@ export function attachExecutionTraceGateway({
         },
       );
       connection.subscriptions.set(executionId, listener);
+      noteWebSocketSubscriptionAdded();
       subscriptionsByTenant.set(
         connection.auth.tenantId,
         (subscriptionsByTenant.get(connection.auth.tenantId) ?? 0) + 1,
@@ -466,6 +475,7 @@ export function attachExecutionTraceGateway({
     };
 
     connections.add(connection);
+    noteWebSocketConnectionOpened();
     connectionsByTenant.set(tenantId, (connectionsByTenant.get(tenantId) ?? 0) + 1);
 
     ws.on('pong', () => {

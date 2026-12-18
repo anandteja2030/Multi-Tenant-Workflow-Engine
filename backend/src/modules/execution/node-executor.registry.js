@@ -45,8 +45,21 @@ export function createNodeExecutorRegistry(options = {}) {
   const compensationRegistry =
     options.compensationRegistry ??
     createCompensationRegistry({ httpDefaults, fetchImpl, sleep, now });
+  // Honor the documented SANDBOX_* environment limits. Before this wiring,
+  // callers that did not pass sandboxConfig silently received defaults even
+  // when SANDBOX_MAX_CONCURRENT_WORKERS and related variables were set.
+  const sandboxConfig = options.sandboxConfig ?? {
+    maxExecutionTimeMs: env.SANDBOX_MAX_EXECUTION_TIME_MS,
+    maxScriptBytes: env.SANDBOX_MAX_SCRIPT_BYTES,
+    maxInputBytes: env.SANDBOX_MAX_INPUT_BYTES,
+    maxOutputBytes: env.SANDBOX_MAX_OUTPUT_BYTES,
+    maxWorkerMemoryMb: env.SANDBOX_MAX_WORKER_MEMORY_MB,
+    maxConcurrentWorkers: env.SANDBOX_MAX_CONCURRENT_WORKERS,
+    workerStartupTimeoutMs: env.SANDBOX_WORKER_STARTUP_TIMEOUT_MS,
+    workerShutdownTimeoutMs: env.SANDBOX_WORKER_SHUTDOWN_TIMEOUT_MS,
+  };
   const sandboxManager =
-    options.sandboxManager ?? createSandboxManager({ config: options.sandboxConfig });
+    options.sandboxManager ?? createSandboxManager({ config: sandboxConfig });
 
   function prepareNode(node) {
     if (!node || typeof node !== 'object') {

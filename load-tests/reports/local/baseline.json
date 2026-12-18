@@ -1,0 +1,558 @@
+{
+  "profile": "baseline",
+  "label": "Baseline load",
+  "description": "10 VUs run the smallest delay workflow for 10 seconds.",
+  "generatedAt": "2026-12-18T04:48:23.979Z",
+  "concurrencyDefinition": {
+    "metric": "Virtual users (VUs) in k6. Each VU sends one execution request at a time to its own workflow.",
+    "submitted": "execution_attempts counter: POST /api/v1/executions requests started by k6",
+    "active": "VUs currently cycling requests; persisted peak overlap is also computed from execution createdAt-completedAt",
+    "executing": "Persisted executions with startedAt-completedAt overlap; peak computed from MongoDB records",
+    "waiting": "Executions in WAITING status during durable retry delay (scheduler profile) or RETRY_SCHEDULED nodes",
+    "completed": "Terminal HTTP responses and persisted terminal executions by status",
+    "targetVus": 10,
+    "workflowCount": 12
+  },
+  "environment": {
+    "hostname": "local-sandbox",
+    "platform": "linux",
+    "release": "node v24.22.1",
+    "kernel": "Linux 4.19.0-gvisor x86_64",
+    "cpuCount": 4,
+    "cpuModel": "unknown",
+    "totalMemoryBytes": 8589934592,
+    "freeMemoryAtStartBytes": 8369127424,
+    "nodeVersion": "v24.22.1",
+    "npmVersion": null,
+    "loadTestStartedAt": "2026-12-18T04:48:23.461Z",
+    "database": {
+      "engine": "MongoDB",
+      "version": "db version v8.3.16",
+      "package": "mongodb-memory-server",
+      "tier": "local ephemeral standalone (wiredTiger), no replica set",
+      "dbNamePattern": "workflow_engine_loadtest_<pid>_<time>",
+      "connectionPoolSize": 10
+    }
+  },
+  "applicationConfig": {
+    "nodeEnv": "production",
+    "apiPort": "ephemeral local port",
+    "profile": "baseline",
+    "rateLimitOverrides": {
+      "ipMaxPerMinute": 100000,
+      "tenantMaxPerMinute": 100000,
+      "note": "In-memory rate limits are raised only for the load run so HTTP 429 does not mask application capacity. Production defaults remain 100 IP and 60 tenant/key per minute."
+    },
+    "mongodbMaxPoolSize": 10,
+    "executionTimeoutMs": 30000,
+    "autoDriveRetries": "true",
+    "retrySchedulerPollIntervalMs": 1000,
+    "retrySchedulerBatchSize": 20,
+    "sandboxMaxConcurrentWorkers": 2,
+    "webSocketLimits": {
+      "maxConnectionsPerTenant": 20,
+      "maxSubscriptionsPerConnection": 20,
+      "maxSubscriptionsPerTenant": 100,
+      "messageRateMax": 30
+    },
+    "runtimeMetrics": "Enabled only by LOAD_TEST_METRICS_FILE. MongoDB command monitoring and event-loop delay sampling add measurement overhead.",
+    "loadTool": {
+      "name": "k6",
+      "version": "k6 v2.4.0 (commit/dd9395906d, go1.26.11, linux/amd64)"
+    }
+  },
+  "seedDataset": {
+    "tenants": 2,
+    "workflowsPerTenant": 6,
+    "workflowCount": 12,
+    "workflowKinds": [
+      "delay_short"
+    ],
+    "seedPattern": [
+      "delay_short"
+    ]
+  },
+  "durationMs": 11753,
+  "runWindow": {
+    "startedAt": "2026-12-18T04:48:24.795Z",
+    "endedAt": "2026-12-18T04:48:36.548Z"
+  },
+  "k6": {
+    "exitCode": 0,
+    "signal": null,
+    "summaryError": null,
+    "metrics": {
+      "dashboard_tenant_duration": {
+        "min": 31.017829,
+        "med": 86.699602,
+        "p(90)": 134.8763294,
+        "p(95)": 137.8647702,
+        "p(99)": 140.25552284,
+        "max": 140.853211,
+        "avg": 91.54742266666668
+      },
+      "execution_expected": {
+        "fails": 0,
+        "passes": 228,
+        "value": 1
+      },
+      "http_req_blocked": {
+        "avg": 0.052325878048780486,
+        "min": 0.002326,
+        "med": 0.0047635,
+        "p(90)": 0.00729,
+        "p(95)": 0.0171545,
+        "p(99)": 1.1878585500000014,
+        "max": 2.458767
+      },
+      "data_sent": {
+        "count": 79282,
+        "rate": 6809.003093817529
+      },
+      "iterations": {
+        "count": 237,
+        "rate": 20.35435197440471
+      },
+      "http_req_connecting": {
+        "avg": 0.044769162601626014,
+        "min": 0,
+        "med": 0,
+        "p(90)": 0,
+        "p(95)": 0,
+        "p(99)": 1.1557363500000015,
+        "max": 2.416541
+      },
+      "dashboard_tenant_ok": {
+        "passes": 9,
+        "fails": 0,
+        "value": 1
+      },
+      "dashboard_platform_ok": {
+        "passes": 9,
+        "fails": 0,
+        "value": 1
+      },
+      "http_req_duration{expected_response:true}": {
+        "min": 31.017829,
+        "med": 406.8819615,
+        "p(90)": 597.1625845,
+        "p(95)": 639.196405,
+        "p(99)": 714.1049745500002,
+        "max": 815.052438,
+        "avg": 417.37005027235807
+      },
+      "execution_request_duration": {
+        "min": 246.889992,
+        "med": 420.46716449999997,
+        "p(90)": 599.8102394000001,
+        "p(95)": 643.3641528499999,
+        "p(99)": 716.6516435299998,
+        "max": 815.052438,
+        "avg": 443.17796892543896
+      },
+      "execution_e2e_duration": {
+        "avg": 443.4824561403509,
+        "min": 247,
+        "med": 420.5,
+        "p(90)": 600.4000000000001,
+        "p(95)": 644.5499999999998,
+        "p(99)": 717.2199999999998,
+        "max": 816
+      },
+      "vus_max": {
+        "value": 11,
+        "min": 11,
+        "max": 11
+      },
+      "execution_attempts": {
+        "count": 228,
+        "rate": 19.581401899427316
+      },
+      "iteration_duration": {
+        "avg": 471.610562628692,
+        "min": 247.18909,
+        "med": 423.040026,
+        "p(90)": 625.4810562,
+        "p(95)": 710.0345985999999,
+        "p(99)": 1199.3169447599998,
+        "max": 1265.400507
+      },
+      "http_req_duration": {
+        "avg": 417.37005027235807,
+        "min": 31.017829,
+        "med": 406.8819615,
+        "p(90)": 597.1625845,
+        "p(95)": 639.196405,
+        "p(99)": 714.1049745500002,
+        "max": 815.052438
+      },
+      "http_req_tls_handshaking": {
+        "max": 0,
+        "avg": 0,
+        "min": 0,
+        "med": 0,
+        "p(90)": 0,
+        "p(95)": 0,
+        "p(99)": 0
+      },
+      "http_req_receiving": {
+        "avg": 0.2031844430894309,
+        "min": 0.054118,
+        "med": 0.1362625,
+        "p(90)": 0.3394775,
+        "p(95)": 0.5125065,
+        "p(99)": 1.20630715,
+        "max": 2.218447
+      },
+      "http_req_failed": {
+        "passes": 0,
+        "fails": 246,
+        "value": 0
+      },
+      "data_received": {
+        "count": 598930,
+        "rate": 51438.109822912294
+      },
+      "http_reqs": {
+        "rate": 21.127302049382106,
+        "count": 246
+      },
+      "dashboard_platform_duration": {
+        "p(95)": 121.9908776,
+        "p(99)": 123.36487312,
+        "max": 123.708372,
+        "avg": 89.39207200000001,
+        "min": 34.627456,
+        "med": 89.120431,
+        "p(90)": 120.2733832
+      },
+      "execution_http_ok": {
+        "passes": 228,
+        "fails": 0,
+        "value": 1
+      },
+      "execution_completed_count": {
+        "count": 228,
+        "rate": 19.581401899427316
+      },
+      "vus": {
+        "value": 1,
+        "min": 1,
+        "max": 11
+      },
+      "http_req_sending": {
+        "min": 0.009294,
+        "med": 0.0202885,
+        "p(90)": 0.0502175,
+        "p(95)": 0.13562825,
+        "p(99)": 0.4294625500000007,
+        "max": 0.723368,
+        "avg": 0.03848566260162601
+      },
+      "http_req_waiting": {
+        "p(90)": 596.9689920000001,
+        "p(95)": 638.8919275000001,
+        "p(99)": 713.5372673000002,
+        "max": 814.687525,
+        "avg": 417.12838016666694,
+        "min": 30.862503,
+        "med": 406.74854849999997
+      }
+    },
+    "logTailOnError": null,
+    "progress": {
+      "maxObservedVus": 11,
+      "lastLine": "running (11.6s), 00/11 VUs, 237 complete and 0 interrupted iterations"
+    }
+  },
+  "load": {
+    "submittedAttempts": 228,
+    "completedHttpRequests": 228,
+    "httpOkRate": 1,
+    "httpErrors": 0,
+    "httpConflicts409": 0,
+    "networkErrors": 0,
+    "expectedOutcomeRate": 1,
+    "completed": 228,
+    "failed": 0,
+    "compensated": 0,
+    "other": 0,
+    "attemptsPerSecond": 19.4,
+    "requestDurationMs": {
+      "count": null,
+      "averageMs": 443.18,
+      "minMs": 246.89,
+      "p50Ms": 420.47,
+      "p95Ms": 643.36,
+      "p99Ms": 716.65,
+      "maxMs": 815.05
+    },
+    "endToEndDurationMs": {
+      "count": null,
+      "averageMs": 443.48,
+      "minMs": 247,
+      "p50Ms": 420.5,
+      "p95Ms": 644.55,
+      "p99Ms": 717.22,
+      "maxMs": 816
+    },
+    "dashboard": {
+      "tenantDurationMs": {
+        "count": null,
+        "averageMs": 91.55,
+        "minMs": 31.02,
+        "p50Ms": 86.7,
+        "p95Ms": 137.86,
+        "p99Ms": 140.26,
+        "maxMs": 140.85
+      },
+      "tenantOkRate": 1,
+      "platformDurationMs": {
+        "count": null,
+        "averageMs": 89.39,
+        "minMs": 34.63,
+        "p50Ms": 89.12,
+        "p95Ms": 121.99,
+        "p99Ms": 123.36,
+        "maxMs": 123.71
+      },
+      "platformOkRate": 1
+    },
+    "builtIn": {
+      "httpRequests": 246,
+      "httpRequestFailedRate": 0,
+      "iterations": 237,
+      "droppedIterations": 0,
+      "maxVus": 11
+    }
+  },
+  "dlqInspection": null,
+  "safetyStopReason": null,
+  "persisted": {
+    "executions": {
+      "total": 228,
+      "terminal": 228,
+      "leftoverActive": 0,
+      "byStatus": {
+        "COMPLETED": 228
+      },
+      "peakConcurrentExecuting": 10,
+      "peakConcurrentActive": 10,
+      "reportedRetryAttempts": 0
+    },
+    "executionDurationMs": {
+      "count": 228,
+      "minMs": 140,
+      "averageMs": 316.06,
+      "p50Ms": 313.5,
+      "p95Ms": 448.95,
+      "p99Ms": 488.03,
+      "maxMs": 521
+    },
+    "nodeDurationMs": {
+      "count": 684,
+      "minMs": 2,
+      "averageMs": 46.6,
+      "p50Ms": 21,
+      "p95Ms": 126.85,
+      "p99Ms": 149.17,
+      "maxMs": 169
+    },
+    "nodeDurationMsByType": {
+      "trigger": {
+        "count": 228,
+        "minMs": 3,
+        "averageMs": 17.34,
+        "p50Ms": 16,
+        "p95Ms": 30,
+        "p99Ms": 45.73,
+        "maxMs": 51
+      },
+      "task:delay": {
+        "count": 228,
+        "minMs": 61,
+        "averageMs": 104.12,
+        "p50Ms": 102,
+        "p95Ms": 134.65,
+        "p99Ms": 161.73,
+        "maxMs": 169
+      },
+      "end": {
+        "count": 228,
+        "minMs": 2,
+        "averageMs": 18.35,
+        "p50Ms": 16,
+        "p95Ms": 39.65,
+        "p99Ms": 54.73,
+        "maxMs": 76
+      }
+    },
+    "nodes": {
+      "total": 684,
+      "byStatus": {
+        "COMPLETED": 684
+      }
+    },
+    "retries": {
+      "records": 0,
+      "byStatus": {},
+      "retriedAttempts": 0,
+      "retryWaitMs": {
+        "count": 0,
+        "minMs": null,
+        "averageMs": null,
+        "p50Ms": null,
+        "p95Ms": null,
+        "p99Ms": null,
+        "maxMs": null
+      },
+      "schedulerLagMs": {
+        "count": 0,
+        "minMs": null,
+        "averageMs": null,
+        "p50Ms": null,
+        "p95Ms": null,
+        "p99Ms": null,
+        "maxMs": null
+      }
+    },
+    "dlq": {
+      "createdInWindow": 0,
+      "byStatus": {},
+      "byCategory": {}
+    },
+    "sagas": {
+      "total": 228,
+      "byStatus": {
+        "COMPLETED": 228
+      },
+      "compensationRate": 0
+    }
+  },
+  "serverMetrics": {
+    "sampleCount": 13,
+    "windowStart": "2026-12-18T04:48:25.701Z",
+    "windowEnd": "2026-12-18T04:48:37.050Z",
+    "eventLoopDelayMs": {
+      "averageMeanMs": 13.52,
+      "peakMeanMs": 15.32,
+      "peakP95Ms": 25.17,
+      "peakP99Ms": 36.14,
+      "maxMs": 50.82
+    },
+    "cpu": {
+      "averagePercentOfOneCore": 93.99,
+      "peakPercentOfOneCore": 137.64,
+      "totalCpuMs": 12240
+    },
+    "memory": {
+      "rssAverageBytes": 320692224,
+      "rssMaxBytes": 386711552,
+      "heapUsedMaxBytes": 116763232
+    },
+    "mongo": {
+      "commands": {
+        "count": 9312,
+        "failed": 0,
+        "averageMs": 8.8,
+        "p50Ms": 7.9,
+        "p95Ms": 18,
+        "p99Ms": 25.8,
+        "maxMs": 72.01
+      },
+      "byCommand": {
+        "aggregate": {
+          "count": 468,
+          "failed": 0,
+          "averageMs": 9.21,
+          "p50Ms": 8.2,
+          "p95Ms": 17,
+          "p99Ms": 19.8,
+          "maxMs": 25.43
+        },
+        "find": {
+          "count": 4254,
+          "failed": 0,
+          "averageMs": 8.79,
+          "p50Ms": 7.9,
+          "p95Ms": 18,
+          "p99Ms": 25.8,
+          "maxMs": 72.01
+        },
+        "findAndModify": {
+          "count": 3222,
+          "failed": 0,
+          "averageMs": 8.9,
+          "p50Ms": 7.9,
+          "p95Ms": 18.7,
+          "p99Ms": 26.9,
+          "maxMs": 54.07
+        },
+        "insert": {
+          "count": 1140,
+          "failed": 0,
+          "averageMs": 8.54,
+          "p50Ms": 7.6,
+          "p95Ms": 17.6,
+          "p99Ms": 25.5,
+          "maxMs": 46.57
+        },
+        "update": {
+          "count": 228,
+          "failed": 0,
+          "averageMs": 7.93,
+          "p50Ms": 7.6,
+          "p95Ms": 13.8,
+          "p99Ms": 17.4,
+          "maxMs": 27.99
+        }
+      },
+      "pool": {
+        "maxPoolSize": 10,
+        "maxCheckedOut": 10,
+        "checkOutFailedTotal": 0
+      }
+    },
+    "sandbox": {
+      "activeWorkersAtEnd": 0,
+      "peakWorkers": 0,
+      "workersStarted": 0,
+      "concurrencyRejections": 0
+    },
+    "webSocket": {
+      "activeConnectionsAtEnd": 0,
+      "peakConnections": 0,
+      "activeSubscriptionsAtEnd": 0,
+      "peakSubscriptions": 0
+    }
+  },
+  "memorySamples": [
+    {
+      "pid": 5140,
+      "sampleCount": 23,
+      "rssAverageBytes": 311205888,
+      "rssMaxBytes": 386711552
+    },
+    {
+      "pid": 5060,
+      "sampleCount": 23,
+      "rssAverageBytes": 375757779,
+      "rssMaxBytes": 380043264
+    },
+    {
+      "pid": 5160,
+      "sampleCount": 23,
+      "rssAverageBytes": 78067979,
+      "rssMaxBytes": 78372864
+    }
+  ],
+  "mockExternal": {
+    "requestCount": 0,
+    "countsByPath": {},
+    "distinctFlakyKeys": 0
+  },
+  "stopping": {
+    "server": "SIGTERM after k6 finished",
+    "cleanup": "Temporary database, manifest, keys, logs, and metrics files are removed."
+  }
+}
