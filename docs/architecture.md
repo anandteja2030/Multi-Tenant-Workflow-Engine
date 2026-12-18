@@ -5,12 +5,13 @@ database foundation, visual workflow canvas, and secure tenant API middleware
 are implemented. Week 2 Tasks 1 and 2 (state-machine execution and Saga
 compensation), Week 3 Tasks 1 to 3 (transformation sandbox, live WebSocket
 tracing, durable retries, and DLQ), Week 4 Task 1 (role-based admin
-dashboard and analytics), and Week 4 Task 2 (local concurrent workflow stress
-benchmarks and measurement instrumentation) extend the same architecture and
-are implemented. Workflow publishing, immutable versions, Week 2 Task 3 Change
-Streams, workers, Week 4 Task 3, and deployment are not implemented. This
-document remains the authority for implementation decisions; see the
-implementation notes at the end.
+dashboard and analytics), Week 4 Task 2 (local concurrent workflow stress
+benchmarks and measurement instrumentation), and Week 4 Task 3 (Docker
+containerization and prepared retry-worker deployment architecture) extend the
+same architecture and are implemented. Workflow publishing, immutable versions,
+Week 2 Task 3 Change Streams, distributed execution workers, and final
+production deployment are not implemented. This document remains the authority
+for implementation decisions; see the implementation notes at the end.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB
 Atlas M0 and Render Free. It is not a guaranteed always-on production service.
@@ -782,8 +783,9 @@ review and approval.
   queue guarantees. The synchronous start API can leave a retry to the
   background scheduler after returning `WAITING`. Replay safety for external
   effects depends on the external service honoring `Idempotency-Key`. No Redis
-  or Change Streams is added. Week 4 Task 1 is covered in Section 16 and Week 4
-  Task 2 in Section 17; Week 4 Task 3 and deployment work are not added.
+  or Change Streams is added. Week 4 Task 1 is covered in Section 16, Week 4
+  Task 2 in Section 17, and Week 4 Task 3 in Section 18; final production
+  deployment work is not added.
 
 ## 16. Week 4 Task 1 implementation note
 
@@ -831,8 +833,8 @@ review and approval.
   empty, forbidden, and error states.
 - **Limitations:** quotas are not enforced; no worker pool metrics exist;
   platform queries are cross-tenant by design and require platform-admin
-  permission; Week 4 Task 2 is covered in Section 17; Week 4 Task 3 and
-  deployment are not started.
+  permission; Week 4 Task 2 is covered in Section 17 and Week 4 Task 3 in
+  Section 18; final production deployment is not started.
 
 ## 17. Week 4 Task 2 implementation note
 
@@ -876,5 +878,47 @@ review and approval.
   run. Change Streams are not implemented, so Change Stream lag is N/A.
   Measurement instrumentation adds test-only overhead in load runs. The
   synchronous single-process execution model, sequential retry scheduler, and
-  sandbox worker limit/rejection behavior are the measured limits; no
+  sandbox worker limit/rejection   behavior are the measured limits; no
   distributed workers or queues were added.
+
+## 18. Week 4 Task 3 implementation note
+
+- **Process roles:** `PROCESS_ROLE` (default `all`) selects `all` (existing
+  single process), `api` (HTTP API, static frontend, WebSocket tracing, and
+  synchronous execution; startup recovery; no retry scheduler), or `worker`
+  (bounded durable retry/DLQ scheduler with internal `/health` and `/ready` on
+  `WORKER_HEALTH_PORT`, no HTTP API, WebSocket, or startup recovery).
+  `EXECUTION_AUTO_DRIVE_RETRIES=false` on the API gives retry ownership to the
+  worker group in split deployments.
+- **Worker group safety:** existing tenant-scoped `RetryTask` atomic claims,
+  claim expiry (`RETRY_CLAIM_TTL_MS`), expired-claim `UNCERTAIN`/DLQ handling,
+  and graceful stop tests are reused. `WORKER_CONCURRENCY` bounds parallel tenant
+  processing per worker; each tenant remains sequential. The API must remain one
+  replica because startup recovery assumes it owns live synchronous executions
+  and WebSocket tickets/rate limits/trace hub are in-memory per process.
+- **Containerization:** the root `Dockerfile` uses a multi-stage build (React
+  Vite build, backend production-only `npm ci --omit=dev`, minimal runtime
+  `node:24.22.1-bookworm-slim`), runs as the non-root `node` user (uid 1000),
+  uses `STOPSIGNAL SIGTERM`, a Node built-in healthcheck script, and copies no
+  `.env` or secrets. `docker-compose.yml` defines local `mongo`, `api`
+  (`PROCESS_ROLE=api`), and `worker` (`PROCESS_ROLE=worker`) services with
+  read-only root filesystems, dropped capabilities, tmpfs `/tmp`, and resource
+  limits.
+- **Kubernetes preparation:** `deploy/k8s/` contains API Deployment (replicas 1,
+  `Recreate`), worker Deployment (configurable replicas), Service, ConfigMap,
+  Secret references, probes, resource requests/limits, non-root read-only
+  security contexts, Ingress with TLS termination, optional worker HPA, and
+  NetworkPolicy. Docker is not installed and no Kubernetes cluster/kubectl is
+  available in this task environment, so images were not built, Compose was not
+  started, and manifests/HPA were not applied or verified. AWS ECS was not used
+  because it can create charges; no paid infrastructure was added.
+- **Limitations:** the worker group owns durable retry/DLQ scheduling only, not
+  new synchronous executions. In split mode, live WebSocket trace events emitted
+  by workers are not bridged to API subscribers because the trace hub is
+  in-memory per process; durable state remains in MongoDB. Change Streams are not
+  implemented, so there is no Change Stream listener. No separate execution
+  worker queue/lease system, multi-API coordination, Redis, or paid queue was
+  added. Full details are in `docs/docker-deployment.md`,
+  `docs/worker-architecture.md`, `docs/kubernetes-deployment.md`,
+  `docs/environment-configuration.md`, `docs/scaling.md`, and
+  `docs/operations-and-cost.md`.

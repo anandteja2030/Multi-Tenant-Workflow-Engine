@@ -1,0 +1,25 @@
+# Keep build context small and never send local secrets or dependencies.
+.git
+.gitignore
+.github
+**/node_modules
+**/dist
+**/coverage
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log
+npm-debug.log*
+.DS_Store
+.vscode
+.idea
+docs
+load-tests
+backend/tests
+frontend/tests
+docker-compose.yml
+deploy
+k8s
+Dockerfile
+.dockerignore
+README.md

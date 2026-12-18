@@ -5,18 +5,19 @@ multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
 **Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, Week 3
-Tasks 1, 2, and 3 complete, and Week 4 Tasks 1 and 2 complete.** The repository
-contains the tenant-isolated MongoDB foundation, the visual DAG workflow editor,
-secure tenant API middleware, the Node.js state-machine execution engine, Saga
-orchestration with compensation, the isolated transformation sandbox, live
-WebSocket execution tracing, durable configurable retries with a tenant-scoped
-dead-letter queue, a role-based administration dashboard with tenant
-quotas, failure heatmaps, and execution-processing latency analytics, and a
-local k6-based concurrent workflow stress suite with measured performance
-reports.
+Tasks 1, 2, and 3 complete, and Week 4 Tasks 1, 2, and 3 complete.** The
+repository contains the tenant-isolated MongoDB foundation, the visual DAG
+workflow editor, secure tenant API middleware, the Node.js state-machine
+execution engine, Saga orchestration with compensation, the isolated
+transformation sandbox, live WebSocket execution tracing, durable configurable
+retries with a tenant-scoped dead-letter queue, a role-based administration
+dashboard with tenant quotas, failure heatmaps, and execution-processing
+latency analytics, a local k6-based concurrent workflow stress suite with
+measured performance reports, and Docker/Compose plus prepared Kubernetes
+worker-group deployment artifacts with process-role separation.
 Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
-Change Streams, Week 4 Task 3, distributed workers, and deployment
-preparation are not implemented.
+Change Streams, distributed execution workers, and final production deployment
+are not implemented.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
@@ -27,7 +28,14 @@ Retry policy, DLQ lifecycle, scheduling, and replay safety are documented in
 quotas, metrics, analytics endpoints, and dashboard behavior are documented in
 [docs/admin-dashboard.md](docs/admin-dashboard.md). The Week 4 Task 2 stress
 suite and results are documented in [load-tests/README.md](load-tests/README.md)
-and [docs/performance-report.md](docs/performance-report.md).
+and [docs/performance-report.md](docs/performance-report.md). Week 4 Task 3
+container and worker-group configuration is documented in
+[docs/docker-deployment.md](docs/docker-deployment.md),
+[docs/worker-architecture.md](docs/worker-architecture.md),
+[docs/kubernetes-deployment.md](docs/kubernetes-deployment.md),
+[docs/environment-configuration.md](docs/environment-configuration.md),
+[docs/scaling.md](docs/scaling.md), and
+[docs/operations-and-cost.md](docs/operations-and-cost.md).
 
 ## Project overview
 
@@ -65,6 +73,11 @@ Week 1 delivers three working layers:
    safe mock external services, 14 bounded profiles, runtime metrics, persisted
    state analysis, WebSocket and restart-recovery scenarios, and committed local
    JSON reports plus a detailed performance report.
+8. **Week 4 Task 3 containerization and worker-group deployment preparation:**
+   multi-stage production Docker image, local Docker Compose stack, non-root
+   runtime, process-role split (`all`, `api`, `worker`), bounded retry worker
+   group with atomic MongoDB claims and leases, worker health/readiness, and
+   prepared Kubernetes manifests (not deployed or verified).
 
 Implemented and planned work are listed in separate sections below. Week 2 Task
 3 (MongoDB Change Streams) is deliberately not implemented.
@@ -79,6 +92,7 @@ Implemented and planned work are listed in separate sections below. Week 2 Task
 | API protection | Node.js `crypto`, `express-rate-limit` in-memory store | Free, no Redis |
 | Live tracing | `ws` WebSocket library on the existing Express HTTP server | Free, open source |
 | Database | MongoDB Atlas M0, Mongoose | Free tier |
+| Containers | Docker multi-stage image and Compose; Kubernetes manifests prepared, not deployed | Free/local; no paid cluster or registry |
 | Testing | Node.js built-in test runner, `mongodb-memory-server`, built-in coverage | Free |
 | CI | GitHub Actions free runners | Free |
 | Hosting target | Render Free single web service, free `onrender.com` HTTPS | Free, sleeps when idle |
@@ -588,6 +602,41 @@ Full commands, safety rules, profiles, and environment variables are in
 K6_BIN=/path/to/k6 node load-tests/run-profile.mjs --profile p1000
 K6_BIN=/path/to/k6 node load-tests/run-suite.mjs
 ```
+
+## Week 4 containerization and worker groups (Task 3)
+
+Week 4 Task 3 adds Docker deployment files and prepares a worker-group
+deployment architecture. Full details are in
+[docs/docker-deployment.md](docs/docker-deployment.md),
+[docs/worker-architecture.md](docs/worker-architecture.md),
+[docs/kubernetes-deployment.md](docs/kubernetes-deployment.md),
+[docs/environment-configuration.md](docs/environment-configuration.md),
+[docs/scaling.md](docs/scaling.md), and
+[docs/operations-and-cost.md](docs/operations-and-cost.md).
+
+- The root `Dockerfile` builds the React frontend in a builder stage, installs
+  only backend production dependencies, runs as the non-root `node` user, and
+  uses `STOPSIGNAL SIGTERM` and a Node-based healthcheck. No `.env` or secrets
+  are copied into images.
+- `docker-compose.yml` runs local MongoDB, one API role (`PROCESS_ROLE=api`,
+  no retry scheduler), and one retry worker role (`PROCESS_ROLE=worker`).
+- `PROCESS_ROLE=all` remains the default single-process behavior. The `worker`
+  role owns durable retry/DLQ scheduling with `WORKER_CONCURRENCY`, atomic
+  tenant-scoped claims, claim-expiry handling, and `/health`/`/ready` on an
+  internal port. The API role keeps startup recovery, WebSocket, and synchronous
+  execution, and must remain one replica.
+- Kubernetes manifests in `deploy/k8s/` prepare Deployments, Service,
+  ConfigMap, Secret references, probes, resource limits, non-root read-only
+  security contexts, Ingress TLS termination, an optional worker HPA, and
+  NetworkPolicy.
+- **Validation status:** Docker is not installed in this environment, so the
+  image was not built and Compose was not started. No Kubernetes cluster or
+  `kubectl`/`kustomize` is available, so manifests were not applied and the
+  HPA was not verified. Node.js process roles were tested directly.
+- **Not implemented:** separate execution worker group, Change Stream listener
+  (Change Streams not implemented), cross-process live WebSocket trace delivery
+  in split mode, multi-API replicas, Redis, paid queues, and paid
+  infrastructure. No final production deployment was performed.
 
 ## Week 2 execution engine and Saga orchestration
 
@@ -1100,9 +1149,13 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `NODE_ENV` | `development`, `test`, or `production` |
 | `backend/.env` | `PORT` | API port; default `5000` |
 | `backend/.env` | `CLIENT_ORIGIN` | Allowed CORS browser origin; default `http://localhost:5173` |
-| `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by the API server |
+| `backend/.env` | `PROCESS_ROLE` | `all` (default single process), `api` (API/WebSocket/recovery, no retry scheduler; keep 1 replica), or `worker` (retry/DLQ scheduler group, health only) |
+| `backend/.env` | `WORKER_CONCURRENCY` | Parallel tenants per worker process; default `1` (range 1 to 20) |
+| `backend/.env` | `WORKER_HEALTH_PORT` | Internal worker health port; default `5100` (range 1024 to 65535) |
+| `backend/.env` | `WORKER_HEALTH_HOST` | Worker health bind address; default `127.0.0.1`; containers use `0.0.0.0` |
+| `backend/.env` | `MONGODB_URI` | MongoDB connection string; required by the API, worker, and all-in-one roles |
 | `backend/.env` | `MONGODB_DB_NAME` | Database name; default `workflow_engine` |
-| `backend/.env` | `MONGODB_MAX_POOL_SIZE` | MongoDB connection pool size; default `10` (range 1 to 100) |
+| `backend/.env` | `MONGODB_MAX_POOL_SIZE` | MongoDB connection pool size per process; default `10` (range 1 to 100) |
 | `backend/.env` | `WORKFLOW_MAX_NODES` | Maximum nodes per graph; default `100` |
 | `backend/.env` | `WORKFLOW_MAX_EDGES` | Maximum edges per graph; default `250` |
 | `backend/.env` | `EXECUTION_TIMEOUT_MS` | Overall execution timeout in milliseconds; default `30000` (range 100 to 300000) |
@@ -1114,7 +1167,7 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `RETRY_SCHEDULER_BATCH_SIZE` | Maximum due retries claimed per tenant per poll; default `20` (range 1 to 100) |
 | `backend/.env` | `EXECUTION_AUTO_DRIVE_RETRIES` | Drive scheduled retries inline in the execution request; default `true`; set `false` to let the background scheduler own them |
 | `backend/.env` | `LOAD_TEST_METRICS_FILE` | Optional writable JSONL path for load-test runtime metrics; disabled when unset |
-| `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required; at least 32 characters |
+| `backend/.env` | `API_KEY_PEPPER` | Secret pepper for HMAC-SHA256 hashing; required by API/all roles and provisioning; at least 32 characters; not needed by worker role |
 | `backend/.env` | `API_KEY_PEPPER_VERSION` | Pepper version stored on new keys; default `1` |
 | `backend/.env` | `RATE_LIMIT_IP_WINDOW_MS` | IP limit window in milliseconds; default `60000` |
 | `backend/.env` | `RATE_LIMIT_IP_MAX` | Max requests per IP per window; default `100` |
@@ -1181,6 +1234,11 @@ npm run test:coverage # backend tests with Node's built-in V8 coverage report
   runner, not by `npm test`. Its committed reports are in
   `load-tests/reports/local/`; existing backend and frontend tests cover the
   runtime-metrics and configuration changes.
+- Week 4 Task 3 tests cover bounded retry worker concurrency, stopping new
+  tenant claims on shutdown while waiting for in-flight work, a real worker
+  child process (health/readiness, due retry claim completion, clean SIGTERM
+  exit), and a real API role child process (health/readiness, no retry
+  scheduler).
 
 ## GitHub Actions CI
 
@@ -1247,10 +1305,10 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Tasks 1 and 2 are
-  implemented. Week 2 Task 3 (MongoDB Change Streams), Week 4 Task 3,
-  distributed workers, queues, scheduled jobs, webhook ingestion, and deployment
-  are not implemented.
+- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Tasks 1, 2, and 3 are
+  implemented. Week 2 Task 3 (MongoDB Change Streams), distributed execution
+  workers, queues, scheduled jobs, webhook ingestion, and final production
+  deployment are not implemented.
 - Workflow publishing, immutable `workflowversions`, a publish validation
   endpoint, and deployment automation are not implemented yet. Execution uses
   an immutable snapshot of the current saved draft and labels it
@@ -1281,16 +1339,17 @@ No secrets are needed. It uses no paid services.
   execution or Saga records. Configuration text and small input/output metadata
   are stored; snapshot and input sizes are bounded.
 - Rate limits are in-memory in one API process. Counts reset on restart, and
-  the service does not scale horizontally.
+  the API must remain one replica; the API does not scale horizontally.
 - One active `API_KEY_PEPPER` version is used at a time. `pepperVersion` is
   stored and checked, but multi-pepper rotation/migration is not implemented.
 - API-key rotation immediately revokes the replaced key; there is no timed
   overlap window.
 - No arbitrary user code runs on the server.
-- The retry scheduler is a single-instance MongoDB polling loop, not a
-  distributed queue. Scheduling happens at or after the due time, normally
-  within one poll interval; atomic claims and claim expiry prevent duplicate
-  claims but there is no priority queue or exact-time guarantee.
+- The retry scheduler is a bounded MongoDB polling loop, not a distributed
+  queue. Workers may run as a group because retry claims and expiry are atomic
+  and tenant-scoped; each worker polls all active tenants. Scheduling happens
+  at or after the due time, normally within one poll interval; there is no
+  priority queue, exact-time guarantee, or lease renewal.
 - Pending retry durability depends on the shared MongoDB deployment. An expired
   retry claim is recorded as uncertain and is never repeated automatically.
 - Dead-letter replay safety for external effects depends on the external
@@ -1301,9 +1360,19 @@ No secrets are needed. It uses no paid services.
   roles and permissions are always derived on the server.
 - Quotas are displayed and monitored only; they are not enforced in Week 4
   Task 1.
-- There is no separate worker pool for workflow execution, so worker
-  utilization and active worker count are not reported. Metrics describe
+- There is no separate execution worker pool for new workflow executions, so
+  execution worker utilization is not reported. Metrics describe
   execution-processing latency and scheduler waits from persisted records.
+- Docker is not installed in this environment. The Docker image was not built
+  and Compose was not started. No Kubernetes cluster or `kubectl`/`kustomize`
+  is available, so `deploy/k8s/` manifests and the worker HPA are prepared but
+  not applied or verified. AWS ECS was not used because it can create charges.
+- In split role mode (`PROCESS_ROLE=api` plus workers), the API must remain one
+  replica, startup recovery runs only in the API, and live WebSocket trace
+  events emitted by workers are not bridged to API subscribers because the
+  trace hub is in-memory per process. Durable state remains in MongoDB.
+- No final production deployment was performed; the zero-cost production target
+  remains the single-process Render Free service with MongoDB Atlas M0.
 - Load-test results are local only: an ephemeral standalone MongoDB and k6
   share one 4 vCPU / 8 GiB VM. They are not production results. The suite
   demonstrates 1,000 concurrent executing pipelines; more than 1,000 was not
@@ -1336,10 +1405,10 @@ No secrets are needed. It uses no paid services.
 | Week 3 Task 3 | Durable MongoDB retry scheduling, failure classification, tenant-scoped DLQ, authorized replay, retry/DLQ tracing, tests, docs | **Complete** |
 | Week 4 Task 1 | Role-based admin dashboard, tenant quotas and usage, failure heatmaps, analytics endpoints and indexes, execution latency, frontend dashboard, tests, docs | **Complete** |
 | Week 4 Task 2 | k6-based concurrent workflow stress suite, runtime metrics, 14 profiles, local measurements, bottleneck analysis, performance report, docs | **Complete** |
-| Week 4 Task 3 (planned) | Later Week 4 task | Not started; await review and approval |
-| Week 4+ (planned) | Distributed workers, queues, scheduled/webhook triggers, deployment, and later features | Not started |
+| Week 4 Task 3 | Docker multi-stage image, Compose stack, process roles, bounded retry worker group with atomic claims/leases, worker health/readiness, prepared Kubernetes manifests, deployment/scaling/cost docs | **Complete** |
+| Week 4+ (planned) | Separate execution worker queue, Change Streams, scheduled/webhook triggers, final production deployment, and later features | Not started |
 
-**Stop point:** Week 4 Tasks 1 and 2 are complete. Week 2 Task 3 (MongoDB
-Change Streams), Week 4 Task 3, and deployment work are not started and need
-explicit approval. Preserve the approved architecture: no Redis, no paid
-services, no paid infrastructure, and no database per tenant.
+**Stop point:** Week 4 Tasks 1, 2, and 3 are complete. Week 2 Task 3 (MongoDB
+Change Streams), distributed execution workers, and final production deployment
+are not started and need explicit approval. Preserve the approved architecture:
+no Redis, no paid services, no paid infrastructure, and no database per tenant.

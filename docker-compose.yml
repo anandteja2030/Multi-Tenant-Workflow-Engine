@@ -1,0 +1,108 @@
+name: workflow-engine
+
+x-app-image: &app-image
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: runtime
+  image: workflow-engine:local
+
+services:
+  # Local development MongoDB only. Production uses MongoDB Atlas M0 through
+  # MONGODB_URI in a secret. This container has no published host port and no
+  # authentication; never expose it outside the local Compose network.
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    command: ["mongod", "--bind_ip_all"]
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  api:
+    <<: *app-image
+    restart: unless-stopped
+    init: true
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PROCESS_ROLE: api
+      PORT: "5000"
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:5000}
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
+      MONGODB_DB_NAME: ${MONGODB_DB_NAME:-workflow_engine}
+      EXECUTION_AUTO_DRIVE_RETRIES: "false"
+      TRUST_PROXY_HOPS: "0"
+      API_KEY_PEPPER: ${API_KEY_PEPPER:?Set API_KEY_PEPPER in your shell or local .env}
+      API_KEY_PEPPER_VERSION: ${API_KEY_PEPPER_VERSION:-1}
+    ports:
+      - "127.0.0.1:5000:5000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "backend/scripts/container-healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1g
+
+  worker:
+    <<: *app-image
+    restart: unless-stopped
+    init: true
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PROCESS_ROLE: worker
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017}
+      MONGODB_DB_NAME: ${MONGODB_DB_NAME:-workflow_engine}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      WORKER_HEALTH_HOST: "0.0.0.0"
+      WORKER_HEALTH_PORT: "5100"
+      RETRY_SCHEDULER_POLL_INTERVAL_MS: ${RETRY_SCHEDULER_POLL_INTERVAL_MS:-1000}
+      RETRY_SCHEDULER_BATCH_SIZE: ${RETRY_SCHEDULER_BATCH_SIZE:-20}
+      RETRY_CLAIM_TTL_MS: ${RETRY_CLAIM_TTL_MS:-60000}
+    expose:
+      - "5100"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "backend/scripts/container-healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+
+volumes:
+  mongo-data:

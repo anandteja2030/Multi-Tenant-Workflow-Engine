@@ -14,6 +14,15 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   CLIENT_ORIGIN: z.url().default('http://localhost:5173'),
 
+  // Process role for container and worker-group deployments.
+  // all: existing single process (API + WebSocket + recovery + retry scheduler).
+  // api: API + WebSocket + startup recovery, no retry scheduler (keep 1 replica).
+  // worker: durable retry/DLQ scheduler group only (no HTTP API or WebSocket).
+  PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(1),
+  WORKER_HEALTH_PORT: z.coerce.number().int().min(1024).max(65535).default(5100),
+  WORKER_HEALTH_HOST: z.string().trim().min(1).max(255).default('127.0.0.1'),
+
   // Optional here so the health app and unit tests can load without a database.
   // connectDatabase() requires MONGODB_URI before the API starts listening.
   MONGODB_URI: mongoUriSchema.optional(),

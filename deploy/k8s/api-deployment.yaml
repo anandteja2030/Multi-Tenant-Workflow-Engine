@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workflow-engine-api
+  namespace: workflow-engine
+  labels:
+    app.kubernetes.io/name: workflow-engine
+    app.kubernetes.io/component: api
+spec:
+  # Keep exactly one API replica. Execution is synchronous in this process,
+  # startup recovery assumes it owns live executions, WebSocket tickets and rate
+  # limits are in memory, and the trace hub is in-memory. Multiple API replicas
+  # need a shared ticket/rate-limit store, a cross-process event bus, and
+  # durable execution leases, which are not implemented.
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: workflow-engine
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: workflow-engine
+        app.kubernetes.io/component: api
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: workflow-engine:local
+          imagePullPolicy: IfNotPresent
+          command: ["node", "backend/src/server.js"]
+          ports:
+            - name: http
+              containerPort: 5000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: workflow-engine-config
+          env:
+            - name: PROCESS_ROLE
+              value: "api"
+            - name: EXECUTION_AUTO_DRIVE_RETRIES
+              value: "false"
+            - name: MONGODB_URI
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-engine-secrets
+                  key: MONGODB_URI
+            - name: API_KEY_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-engine-secrets
+                  key: API_KEY_PEPPER
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /api/v1/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 1500m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

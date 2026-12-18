@@ -1,13 +1,28 @@
+import { createServer } from 'node:http';
+import { hostname } from 'node:os';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger, redactSensitiveText } from './config/logger.js';
-import { connectDatabase, disconnectDatabase, getDatabase } from './db/connection.js';
+import {
+  connectDatabase,
+  disconnectDatabase,
+  getDatabase,
+  isDatabaseConnected,
+} from './db/connection.js';
 import { startRuntimeMetrics } from './observability/runtime-metrics.js';
 import { recoverInterruptedExecutionsForAllTenants } from './modules/execution/recovery.js';
+import { createExecutionServiceForModels } from './modules/execution/execution.service.js';
 import { attachExecutionTraceGateway } from './modules/tracing/trace.gateway.js';
+import { createTracePublisher } from './modules/tracing/trace.publisher.js';
 import { createRetryScheduler } from './modules/reliability/retry.scheduler.js';
 
-if (!env.API_KEY_PEPPER) {
+const SERVICE_ROLE = env.PROCESS_ROLE;
+const IS_API_ROLE = SERVICE_ROLE === 'all' || SERVICE_ROLE === 'api';
+const IS_WORKER_ROLE = SERVICE_ROLE === 'worker';
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+const WORKER_ID = `${hostname()}-${process.pid}`;
+
+if (!env.API_KEY_PEPPER && IS_API_ROLE) {
   logger.error(
     'API_KEY_PEPPER is required to start the API server. Set it to at least 32 characters.',
   );
@@ -15,19 +30,128 @@ if (!env.API_KEY_PEPPER) {
 }
 
 if (!env.MONGODB_URI) {
-  logger.error('MONGODB_URI is required to start the API server.');
+  logger.error('MONGODB_URI is required to start the service.');
   process.exit(1);
 }
 
-const SHUTDOWN_TIMEOUT_MS = 10_000;
-const app = createApp({
-  executionConfig: { autoDriveRetries: env.EXECUTION_AUTO_DRIVE_RETRIES },
-});
+let app = null;
 let server = null;
 let traceGateway = null;
 let retryScheduler = null;
 let runtimeMetrics = null;
+let workerHealthServer = null;
 let shuttingDown = false;
+
+function sendJson(response, statusCode, payload) {
+  response.statusCode = statusCode;
+  response.setHeader('content-type', 'application/json');
+  response.end(JSON.stringify(payload));
+}
+
+function createRetrySchedulerConfig() {
+  return {
+    pollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
+    batchSize: env.RETRY_SCHEDULER_BATCH_SIZE,
+    claimTtlMs: env.RETRY_CLAIM_TTL_MS,
+    concurrency: env.WORKER_CONCURRENCY,
+  };
+}
+
+async function startWorkerHealthServer() {
+  await new Promise((resolve, reject) => {
+    workerHealthServer = createServer(async (request, response) => {
+      let pathname = '';
+      try {
+        pathname = new URL(request.url, 'http://localhost').pathname;
+      } catch {
+        pathname = '';
+      }
+
+      if (request.method !== 'GET') {
+        response.setHeader('allow', 'GET');
+        sendJson(response, 405, {
+          error: { code: 'METHOD_NOT_ALLOWED', message: 'Only GET is supported.' },
+        });
+        return;
+      }
+
+      if (pathname === '/health') {
+        sendJson(response, 200, {
+          status: 'ok',
+          role: 'worker',
+          workerId: WORKER_ID,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (pathname === '/ready') {
+        const timestamp = new Date().toISOString();
+        if (shuttingDown || !retryScheduler || !retryScheduler.isStarted()) {
+          sendJson(response, 503, {
+            status: 'not_ready',
+            role: 'worker',
+            workerId: WORKER_ID,
+            database: isDatabaseConnected() ? 'connected' : 'disconnected',
+            timestamp,
+          });
+          return;
+        }
+        if (!isDatabaseConnected()) {
+          sendJson(response, 503, {
+            status: 'not_ready',
+            role: 'worker',
+            workerId: WORKER_ID,
+            database: 'disconnected',
+            timestamp,
+          });
+          return;
+        }
+        try {
+          const { connection } = getDatabase();
+          await connection.db.admin().command({ ping: 1 });
+          sendJson(response, 200, {
+            status: 'ready',
+            role: 'worker',
+            workerId: WORKER_ID,
+            database: 'connected',
+            concurrency: retryScheduler.settings.concurrency,
+            timestamp,
+          });
+        } catch {
+          sendJson(response, 503, {
+            status: 'not_ready',
+            role: 'worker',
+            workerId: WORKER_ID,
+            database: 'unavailable',
+            timestamp,
+          });
+        }
+        return;
+      }
+
+      sendJson(response, 404, {
+        error: { code: 'NOT_FOUND', message: 'The requested route does not exist.' },
+      });
+    });
+
+    workerHealthServer.once('error', reject);
+    workerHealthServer.listen(env.WORKER_HEALTH_PORT, env.WORKER_HEALTH_HOST, () => {
+      workerHealthServer.off('error', reject);
+      workerHealthServer.on('error', (error) => {
+        logger.error(
+          {
+            role: SERVICE_ROLE,
+            workerId: WORKER_ID,
+            errorName: error?.name,
+          },
+          'Worker health server error',
+        );
+      });
+      resolve();
+    });
+  });
+}
 
 async function start() {
   await connectDatabase();
@@ -37,65 +161,116 @@ async function start() {
     logger,
   });
 
-  try {
-    const recovered = await recoverInterruptedExecutionsForAllTenants(getDatabase().models, {
-      logger,
-      tracePublisher: app.locals.tracePublisher,
+  if (IS_API_ROLE) {
+    app = createApp({
+      executionConfig: { autoDriveRetries: env.EXECUTION_AUTO_DRIVE_RETRIES },
     });
-    if (recovered.length > 0) {
-      logger.warn(
+
+    // Startup recovery belongs to the API role because synchronous executions
+    // run inside the API process. Workers must not mark live API executions as
+    // interrupted. Until durable execution leases exist, keep one API replica.
+    try {
+      const recovered = await recoverInterruptedExecutionsForAllTenants(getDatabase().models, {
+        logger,
+        tracePublisher: app.locals.tracePublisher,
+      });
+      if (recovered.length > 0) {
+        logger.warn(
+          {
+            recoveredExecutions: recovered.length,
+            failedRecoveries: recovered.filter((item) => item.status === 'RECOVERY_FAILED').length,
+          },
+          'Recovered interrupted executions',
+        );
+      }
+    } catch (error) {
+      logger.error(
         {
-          recoveredExecutions: recovered.length,
-          failedRecoveries: recovered.filter((item) => item.status === 'RECOVERY_FAILED').length,
+          errorName: error?.name,
+          errorMessage: redactSensitiveText(error?.message),
         },
-        'Recovered interrupted executions',
+        'Interrupted execution recovery failed',
       );
     }
-  } catch (error) {
-    logger.error(
+
+    server = await new Promise((resolve, reject) => {
+      const instance = app.listen(env.PORT, () => resolve(instance));
+      instance.once('error', reject);
+    });
+
+    traceGateway = await attachExecutionTraceGateway({
+      server,
+      ticketService: app.locals.traceTicketService,
+      tracePublisher: app.locals.tracePublisher,
+      getExecutionService: app.locals.getExecutionService,
+      logger,
+      config: app.locals.traceConfig,
+    });
+
+    if (SERVICE_ROLE === 'all') {
+      retryScheduler = createRetryScheduler({
+        models: getDatabase().models,
+        getExecutionService: app.locals.getExecutionService,
+        logger,
+        config: createRetrySchedulerConfig(),
+      });
+      retryScheduler.start();
+    }
+
+    logger.info(
       {
-        errorName: error?.name,
-        errorMessage: redactSensitiveText(error?.message),
+        role: SERVICE_ROLE,
+        port: env.PORT,
+        environment: env.NODE_ENV,
+        database: env.MONGODB_DB_NAME,
+        webSocketPath: traceGateway.path,
+        retrySchedulerEnabled: SERVICE_ROLE === 'all',
+        retryConcurrency: SERVICE_ROLE === 'all' ? retryScheduler.settings.concurrency : null,
+        retryPollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
       },
-      'Interrupted execution recovery failed',
+      'API server is listening',
     );
+    return;
   }
 
-  server = await new Promise((resolve, reject) => {
-    const instance = app.listen(env.PORT, () => resolve(instance));
-    instance.once('error', reject);
-  });
-
-  traceGateway = await attachExecutionTraceGateway({
-    server,
-    ticketService: app.locals.traceTicketService,
-    tracePublisher: app.locals.tracePublisher,
-    getExecutionService: app.locals.getExecutionService,
-    logger,
-    config: app.locals.traceConfig,
-  });
+  // Worker role: durable retry/DLQ scheduling only. No HTTP API, WebSocket
+  // gateway, or startup recovery. Live trace events are not bridged to API
+  // WebSocket subscribers because the trace hub is in-memory per process.
+  const tracePublisher = createTracePublisher({ logger });
+  let workerExecutionService = null;
+  const getExecutionService = () => {
+    if (!workerExecutionService) {
+      workerExecutionService = createExecutionServiceForModels(getDatabase().models, {
+        logger,
+        tracePublisher,
+        envConfig: { autoDriveRetries: env.EXECUTION_AUTO_DRIVE_RETRIES },
+      });
+    }
+    return workerExecutionService;
+  };
 
   retryScheduler = createRetryScheduler({
     models: getDatabase().models,
-    getExecutionService: app.locals.getExecutionService,
+    getExecutionService,
     logger,
-    config: {
-      pollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
-      batchSize: env.RETRY_SCHEDULER_BATCH_SIZE,
-      claimTtlMs: env.RETRY_CLAIM_TTL_MS,
-    },
+    config: createRetrySchedulerConfig(),
   });
+  await startWorkerHealthServer();
   retryScheduler.start();
 
   logger.info(
     {
-      port: env.PORT,
+      role: SERVICE_ROLE,
+      workerId: WORKER_ID,
       environment: env.NODE_ENV,
       database: env.MONGODB_DB_NAME,
-      webSocketPath: traceGateway.path,
+      retryConcurrency: retryScheduler.settings.concurrency,
       retryPollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
+      retryBatchSize: env.RETRY_SCHEDULER_BATCH_SIZE,
+      healthHost: env.WORKER_HEALTH_HOST,
+      healthPort: env.WORKER_HEALTH_PORT,
     },
-    'API server is listening',
+    'Retry worker is running',
   );
 }
 
@@ -104,12 +279,20 @@ async function shutdown(signal) {
     return;
   }
   shuttingDown = true;
-  logger.info({ signal }, 'Stopping API server');
+  logger.info(
+    {
+      signal,
+      role: SERVICE_ROLE,
+      ...(IS_WORKER_ROLE ? { workerId: WORKER_ID } : {}),
+    },
+    IS_WORKER_ROLE ? 'Stopping retry worker' : 'Stopping API server',
+  );
 
   let exitCode = 0;
   const forceTimer = setTimeout(() => {
     logger.warn('Shutdown timeout reached. Closing remaining connections.');
     server?.closeAllConnections?.();
+    workerHealthServer?.closeAllConnections?.();
   }, SHUTDOWN_TIMEOUT_MS);
   forceTimer.unref?.();
 
@@ -117,6 +300,13 @@ async function shutdown(signal) {
     if (retryScheduler) {
       await retryScheduler.stop();
       retryScheduler = null;
+    }
+    if (workerHealthServer) {
+      await new Promise((resolve) => {
+        workerHealthServer.close(() => resolve());
+        workerHealthServer.closeIdleConnections?.();
+      });
+      workerHealthServer = null;
     }
     if (traceGateway) {
       await traceGateway.close();
@@ -127,6 +317,7 @@ async function shutdown(signal) {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections?.();
       });
+      server = null;
     }
     if (runtimeMetrics) {
       runtimeMetrics.stop();
@@ -140,7 +331,7 @@ async function shutdown(signal) {
         errorName: error?.name,
         errorMessage: redactSensitiveText(error?.message),
       },
-      'API server did not stop cleanly',
+      IS_WORKER_ROLE ? 'Retry worker did not stop cleanly' : 'API server did not stop cleanly',
     );
   } finally {
     clearTimeout(forceTimer);
@@ -155,7 +346,7 @@ function handleShutdown(signal) {
         errorName: error.name,
         errorMessage: redactSensitiveText(error.message),
       },
-      'API server shutdown failed',
+      IS_WORKER_ROLE ? 'Retry worker shutdown failed' : 'API server shutdown failed',
     );
     process.exit(1);
   });
@@ -167,10 +358,11 @@ process.once('SIGTERM', () => handleShutdown('SIGTERM'));
 start().catch((error) => {
   logger.error(
     {
+      role: SERVICE_ROLE,
       errorName: error.name,
       errorMessage: redactSensitiveText(error.message),
     },
-    'API server failed to start',
+    'Service failed to start',
   );
   process.exit(1);
 });

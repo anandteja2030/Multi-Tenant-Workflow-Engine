@@ -1,0 +1,33 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: workflow-engine
+  namespace: workflow-engine
+  labels:
+    app.kubernetes.io/name: workflow-engine
+  annotations:
+    # TLS terminates at the Ingress controller. TRUST_PROXY_HOPS=1 matches the
+    # single trusted proxy hop in the ConfigMap.
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "256k"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - workflow.example.com
+      # Create this TLS secret in the cluster from your certificate or
+      # cert-manager. No certificate or private key is committed.
+      secretName: workflow-engine-tls
+  rules:
+    - host: workflow.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: workflow-engine-api
+                port:
+                  name: http
