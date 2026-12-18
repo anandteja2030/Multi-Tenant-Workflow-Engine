@@ -4,9 +4,9 @@ Project 1 of the enterprise web development assignment. The product target is a
 multi-tenant workflow automation platform with a visual workflow builder and a
 fault-tolerant execution layer.
 
-**Current status: Week 1 complete, Week 2 Tasks 1 and 2 complete, Week 3
-Tasks 1, 2, and 3 complete, and Week 4 Tasks 1, 2, and 3 complete.** The
-repository contains the tenant-isolated MongoDB foundation, the visual DAG
+**Current status: Weeks 1–4 implementation complete; final release and
+zero-cost deployment preparation complete; live hosting not yet deployed.**
+The repository contains the tenant-isolated MongoDB foundation, the visual DAG
 workflow editor, secure tenant API middleware, the Node.js state-machine
 execution engine, Saga orchestration with compensation, the isolated
 transformation sandbox, live WebSocket execution tracing, durable configurable
@@ -14,14 +14,28 @@ retries with a tenant-scoped dead-letter queue, a role-based administration
 dashboard with tenant quotas, failure heatmaps, and execution-processing
 latency analytics, a local k6-based concurrent workflow stress suite with
 measured performance reports, and Docker/Compose plus prepared Kubernetes
-worker-group deployment artifacts with process-role separation.
+worker-group deployment artifacts with process-role separation. Production
+configuration templates, `render.yaml`, SSRF/private-network egress
+protection, production-mode verification, and release documentation are ready.
+
+**Deployment status:** no live deployment was performed because this
+deployment environment has no Render or MongoDB Atlas credentials and no
+account action was authorized. There is **no live URL**. The approved
+zero-cost target is one Render Free web service serving the Express API and
+built React client, with one MongoDB Atlas M0 cluster. See
+[DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for exact manual steps. Live
+verification steps are documented there and must be run after deployment.
+
 Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
-Change Streams, distributed execution workers, and final production deployment
-are not implemented.
+Change Streams and event-triggered execution, a separate execution worker
+queue for new runs, and multi-API scaling are not implemented. Docker was not
+built locally and Kubernetes/HPA manifests were not applied; both remain
+unverified.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
-at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs`. The live
+at `/api/v1/openapi.json` with a Swagger UI page at `/api/v1/docs` outside
+production; both are disabled by default in production (`API_DOCS_ENABLED=false`). The live
 trace protocol is in [docs/websocket-protocol.md](docs/websocket-protocol.md).
 Retry policy, DLQ lifecycle, scheduling, and replay safety are documented in
 [docs/retries-and-dlq.md](docs/retries-and-dlq.md). Administrator roles,
@@ -34,8 +48,14 @@ container and worker-group configuration is documented in
 [docs/worker-architecture.md](docs/worker-architecture.md),
 [docs/kubernetes-deployment.md](docs/kubernetes-deployment.md),
 [docs/environment-configuration.md](docs/environment-configuration.md),
-[docs/scaling.md](docs/scaling.md), and
-[docs/operations-and-cost.md](docs/operations-and-cost.md).
+[docs/scaling.md](docs/scaling.md),
+[docs/operations-and-cost.md](docs/operations-and-cost.md),
+[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md),
+[docs/FAILURE_RECOVERY.md](docs/FAILURE_RECOVERY.md),
+[docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md),
+[docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md), and
+[docs/FINAL_PROJECT_REPORT.md](docs/FINAL_PROJECT_REPORT.md) (final audit,
+security findings, test results, and known limitations).
 
 ## Project overview
 
@@ -997,6 +1017,38 @@ validation, draft updates, execution and Saga endpoints, admin analytics
 endpoints, errors, and rate limits. It documents only routes that exist and
 does not document Change Streams or other unimplemented features.
 
+## Production deployment (zero-cost Render Free + Atlas M0)
+
+**Status: prepared and locally verified, not yet deployed; no live URL.**
+The final handout and audit are in
+[docs/FINAL_PROJECT_REPORT.md](docs/FINAL_PROJECT_REPORT.md).
+
+- Architecture: one Render Free web service runs `PROCESS_ROLE=all` and
+  serves `/api/v1`, the WebSocket trace endpoint, and the built React
+  `frontend/dist` from one HTTPS origin. MongoDB Atlas M0 stores one shared
+  `workflow_engine` database. No paid services, Redis, paid workers, or cron
+  are used.
+- Production configuration: copy keys (not values) from
+  [backend/.env.production.example](backend/.env.production.example) into the
+  host's environment settings. Secrets (`MONGODB_URI`, `API_KEY_PEPPER`) must
+  never be committed. Production defaults include
+  `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false`, `API_DOCS_ENABLED=false`,
+  `TRUST_PROXY_HOPS=1`, and same-origin `/api/v1` frontend requests.
+- Render Blueprint: [render.yaml](render.yaml) defines a free Node web service
+  on branch `main` with build `npm ci && npm run build`, start `npm start`,
+  health path `/api/v1/health`, and prompts for secret values.
+- Manual steps: Atlas M0 cluster/user/network setup, Render service creation,
+  env values, tenant provisioning, live verification, and rollback are in
+  [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). Free-tier limits and
+  failure procedures are in
+  [docs/FAILURE_RECOVERY.md](docs/FAILURE_RECOVERY.md) and
+  [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
+- Local production verification passed: production build, health/ready 200,
+  static assets, SPA refresh, WebSocket upgrade rejection for bad tickets,
+  security headers, CORS, fail-safe missing-config exit code 1, and graceful
+  `SIGTERM` exit 0. Live deployment verification is still required after the
+  manual account actions.
+
 ## Local installation and run
 
 ### Requirements
@@ -1174,7 +1226,9 @@ curl -s -X POST http://localhost:5000/api/v1/executions/<executionId>/cancel \
 | `backend/.env` | `RATE_LIMIT_TENANT_WINDOW_MS` | Tenant/key limit window in milliseconds; default `60000` |
 | `backend/.env` | `RATE_LIMIT_TENANT_MAX` | Max requests per verified tenant and key per window; default `60` |
 | `backend/.env` | `TRUST_PROXY_HOPS` | Trusted proxy hops; `0` locally/tests, `1` on Render |
-| `frontend/.env.local` | `VITE_API_BASE_URL` | API base URL; default `http://localhost:5000/api/v1` |
+| `backend/.env` | `API_DOCS_ENABLED` | Public OpenAPI/Swagger routes; enabled outside production, disabled in production unless set `true` |
+| `backend/.env` | `HTTP_TASK_ALLOW_PRIVATE_NETWORK` | Outbound HTTP task private/loopback/metadata egress; default `false` in production, `true` outside production for local mocks; set `true` only for trusted test targets |
+| `frontend/.env.local` | `VITE_API_BASE_URL` | Build-time API base URL; if unset, defaults to same-origin `/api/v1`. Local development example: `http://localhost:5000/api/v1` |
 
 Only `VITE_` values reach the browser. Never put secrets in frontend
 environment files. `API_KEY_PEPPER` belongs only in the server environment.
@@ -1186,6 +1240,12 @@ npm test              # backend integration/unit tests, then frontend editor tes
 npm run check         # backend syntax check for every JS file + frontend production build
 npm run test:coverage # backend tests with Node's built-in V8 coverage report
 ```
+
+Final verified results (December 18, 2026, Node.js v24.22.1): **backend 157
+tests pass, 0 fail**; backend integration subset **89 tests pass, 0 fail**;
+**frontend 17 tests pass, 0 fail**; `npm run check` exit 0; `npm audit` 0
+vulnerabilities. Exact durations and the production smoke-test results are in
+[docs/FINAL_PROJECT_REPORT.md](docs/FINAL_PROJECT_REPORT.md).
 
 - Backend tests use Node's built-in test runner. Integration tests start a real
   temporary MongoDB process with `mongodb-memory-server`; the first run may
@@ -1249,6 +1309,8 @@ requests to `main`. It uses free `ubuntu-latest` runners with Node.js 22 and:
 2. Installs dependencies from `package-lock.json` with `npm ci`.
 3. Runs `npm test`.
 4. Runs `npm run check` (backend syntax checks and frontend production build).
+5. Validates the production Docker build with `docker build -t workflow-engine:ci .`
+   (no push and no deployment).
 
 No secrets are needed. It uses no paid services.
 
@@ -1305,10 +1367,12 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, and Week 4 Tasks 1, 2, and 3 are
-  implemented. Week 2 Task 3 (MongoDB Change Streams), distributed execution
-  workers, queues, scheduled jobs, webhook ingestion, and final production
-  deployment are not implemented.
+- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, Week 4 Tasks 1 to 3, and final
+  deployment preparation are implemented. Week 2 Task 3 (MongoDB Change
+  Streams), event-triggered execution, distributed execution workers/queues
+  for new runs, scheduled jobs, and webhook ingestion are not implemented.
+  Final production deployment was **not performed** because this environment
+  has no Render or Atlas credentials; there is no live URL.
 - Workflow publishing, immutable `workflowversions`, a publish validation
   endpoint, and deployment automation are not implemented yet. Execution uses
   an immutable snapshot of the current saved draft and labels it
@@ -1328,10 +1392,13 @@ No secrets are needed. It uses no paid services.
   external effects that have no configured compensation.
 - Safe cancellation is allowed only for `PENDING` or `WAITING` executions; the
   synchronous API cannot cancel a currently running HTTP call.
-- The `http_request` handler validates URLs, blocks credentials and common
-  cloud metadata hosts, and does not follow redirects, but full private-network
-  egress filtering is not implemented. Treat workflow authors as trusted
-  tenant operators and do not put secrets in node configuration text.
+- The `http_request` handler validates URLs, blocks credentials and cloud
+  metadata hosts, and does not follow redirects. With
+  `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false` (the production default), it also
+  blocks literal loopback/private/link-local/reserved/mapped IPs and checks
+  DNS results before each request. DNS rebinding between the pre-request lookup
+  and fetch remains a residual risk. Treat workflow authors as trusted tenant
+  operators and do not put secrets in node configuration text.
 - `send_email` is a safe simulation placeholder only; no paid email provider is
   used. `transform_data` is a metadata-only safe transform, and `delay` is
   bounded to 5000 ms.
@@ -1364,15 +1431,21 @@ No secrets are needed. It uses no paid services.
   execution worker utilization is not reported. Metrics describe
   execution-processing latency and scheduler waits from persisted records.
 - Docker is not installed in this environment. The Docker image was not built
-  and Compose was not started. No Kubernetes cluster or `kubectl`/`kustomize`
-  is available, so `deploy/k8s/` manifests and the worker HPA are prepared but
-  not applied or verified. AWS ECS was not used because it can create charges.
+  and Compose was not started. CI now includes a non-deploying Docker build
+  validation step, but that step has not run yet. No Kubernetes cluster or
+  `kubectl`/`kustomize` is available, so `deploy/k8s/` manifests and the worker
+  HPA are prepared but not applied or verified; autoscaling is not live. AWS
+  ECS was not used because it can create charges.
 - In split role mode (`PROCESS_ROLE=api` plus workers), the API must remain one
   replica, startup recovery runs only in the API, and live WebSocket trace
   events emitted by workers are not bridged to API subscribers because the
   trace hub is in-memory per process. Durable state remains in MongoDB.
 - No final production deployment was performed; the zero-cost production target
-  remains the single-process Render Free service with MongoDB Atlas M0.
+  remains the single-process Render Free service with MongoDB Atlas M0. Ready
+  configuration (`render.yaml`, `backend/.env.production.example`), manual
+  steps, and local production-mode smoke checks exist; live deployment and
+  verification require account access and authorization. API docs are disabled
+  in production by default; set `API_DOCS_ENABLED=true` only if wanted.
 - Load-test results are local only: an ephemeral standalone MongoDB and k6
   share one 4 vCPU / 8 GiB VM. They are not production results. The suite
   demonstrates 1,000 concurrent executing pipelines; more than 1,000 was not
@@ -1406,9 +1479,13 @@ No secrets are needed. It uses no paid services.
 | Week 4 Task 1 | Role-based admin dashboard, tenant quotas and usage, failure heatmaps, analytics endpoints and indexes, execution latency, frontend dashboard, tests, docs | **Complete** |
 | Week 4 Task 2 | k6-based concurrent workflow stress suite, runtime metrics, 14 profiles, local measurements, bottleneck analysis, performance report, docs | **Complete** |
 | Week 4 Task 3 | Docker multi-stage image, Compose stack, process roles, bounded retry worker group with atomic claims/leases, worker health/readiness, prepared Kubernetes manifests, deployment/scaling/cost docs | **Complete** |
-| Week 4+ (planned) | Separate execution worker queue, Change Streams, scheduled/webhook triggers, final production deployment, and later features | Not started |
+| Final phase | Pre-deployment audit, security fixes (SSRF egress, same-origin frontend default, production docs gating), production config/example, `render.yaml`, CI Docker build validation, failure/security/operations docs, final report, test/build verification | **Complete (deployment prepared; live deployment not performed — no credentials/live URL)** |
+| Week 4+ (planned) | Separate execution worker queue, Change Streams, scheduled/webhook triggers, multi-API scaling, and later features | Not started |
 
-**Stop point:** Week 4 Tasks 1, 2, and 3 are complete. Week 2 Task 3 (MongoDB
-Change Streams), distributed execution workers, and final production deployment
-are not started and need explicit approval. Preserve the approved architecture:
-no Redis, no paid services, no paid infrastructure, and no database per tenant.
+**Stop point:** Weeks 1–4 and the final release preparation are complete.
+Week 2 Task 3 (MongoDB Change Streams), event-triggered execution, distributed
+execution workers for new runs, and live production deployment are not done.
+Deploying requires manual Render/Atlas actions described in
+[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). Preserve the approved
+architecture: no Redis, no paid services, no paid infrastructure, and no
+database per tenant.

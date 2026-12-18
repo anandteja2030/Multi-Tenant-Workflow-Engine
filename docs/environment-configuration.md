@@ -46,6 +46,8 @@ contains only `REPLACE_ME` placeholders and is excluded from
 | `PORT` | `5000` | 1–65535 | API HTTP/WebSocket port. |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | Valid URL | Browser CORS origin and WebSocket origin check. Set to the public HTTPS origin in production; same-origin Compose default is `http://localhost:5000`. |
 | `TRUST_PROXY_HOPS` | `0` | 0–5 | Number of trusted proxy hops. `0` locally/direct; `1` behind one Ingress or Render proxy. Do not over-trust. |
+| `API_DOCS_ENABLED` | unset | `true`, `false` | Public OpenAPI/Swagger routes. Enabled outside production and disabled in production unless explicitly `true`. |
+| `HTTP_TASK_ALLOW_PRIVATE_NETWORK` | unset | `true`, `false` | Outbound HTTP task destination policy. Default `false` in production (blocks loopback, private, link-local, reserved, mapped, and metadata hosts) and `true` outside production for local test mocks. Set `true` only for trusted local/staging targets. |
 | `MONGODB_URI` | None (required at start) | `mongodb://` or `mongodb+srv://` | Shared database connection string. |
 | `MONGODB_DB_NAME` | `workflow_engine` | 1–63 letters/numbers/`_`/`-` | Shared database name. |
 | `MONGODB_MAX_POOL_SIZE` | `10` | 1–100 | Per-process pool size. Applies to API and each worker process. |
@@ -120,12 +122,13 @@ In-memory per API process; no Redis.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `VITE_API_BASE_URL` | `http://localhost:5000/api/v1` | Build-time public API base URL. Only `VITE_` values reach the browser. Never put secrets in frontend environment files. The Docker image builds the default frontend; override at build time only if you change the API origin. |
+| `VITE_API_BASE_URL` | unset (same-origin `/api/v1`) | Build-time public API base URL. If unset, the client uses relative `/api/v1` and derives the WebSocket URL from the same origin. Local development example in `frontend/.env.example`: `http://localhost:5000/api/v1`. Only `VITE_` values reach the browser. Never put secrets in frontend environment files. The Docker image builds the default same-origin frontend; override at build time only if you change the API origin. |
 
-The production image serves the frontend and API from the same Express origin,
+The production Express instance serves the frontend and API from the same origin,
 so the default relative/same-origin request path works without a CORS
 dependency. If hosting the frontend separately, set `CLIENT_ORIGIN` to that
-origin.
+origin. A complete production template is in `backend/.env.production.example`
+(placeholders only); see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 
 ## Environment validation
 

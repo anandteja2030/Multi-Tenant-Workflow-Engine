@@ -38,6 +38,7 @@ export function createNodeExecutorRegistry(options = {}) {
     defaultMaxRetries: options.httpDefaults?.defaultMaxRetries ?? env.HTTP_TASK_MAX_RETRIES,
     defaultRetryBackoffMs:
       options.httpDefaults?.defaultRetryBackoffMs ?? env.HTTP_TASK_RETRY_BACKOFF_MS,
+    allowPrivateNetwork: options.httpDefaults?.allowPrivateNetwork,
   };
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const sleep = options.sleep ?? defaultSleep;
@@ -288,6 +289,7 @@ export function createNodeExecutorRegistry(options = {}) {
         idempotencyKey:
           descriptor.config.idempotencyKey ?? `${idempotencyScope}:${nodeId}`,
         attemptNumber: context.attemptNumber ?? 1,
+        allowPrivateNetwork: httpDefaults.allowPrivateNetwork,
         fetchImpl,
         now,
       });

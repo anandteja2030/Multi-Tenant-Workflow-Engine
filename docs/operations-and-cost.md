@@ -29,7 +29,7 @@
 | Kubernetes manifest apply / rollout | **Not run** | No cluster, `kubectl`, `kustomize`, `kind`, or `minikube` available |
 | Worker HPA autoscaling | **Not run or verified** | No cluster/metrics server; configuration is prepared only |
 | AWS ECS task/service | **Not created** | ECS/Fargate can create AWS charges and does not fit the zero-cost constraint |
-| Final production deployment | **Not done** | Task explicitly excludes final deployment |
+| Final production deployment | **Not done** | No Render/Atlas credentials or authorized account action in this environment; final phase prepared `render.yaml`, production config template, and manual steps |
 | Separate execution worker group | **Not implemented** | Would require a durable execution queue, leases, and an API contract change; not silently added |
 | Change Stream listener | **Not implemented** | Week 2 Task 3 Change Streams are absent from this repository |
 | Paid Redis, queue, database, or infrastructure | **Not used** | Violates zero-cost project constraints |
@@ -151,9 +151,10 @@ workers are CPU-bound; raising concurrency on small pods can increase latency.
 | Cloud Kubernetes (EKS/GKE/etc.) | Not used | Can create cluster, node, load balancer, storage, and egress charges; not approved |
 | AWS ECS/Fargate/ALB/ECR/NAT | Not used | Can create AWS charges; rejected for zero-cost constraint |
 | Queue/cache | None | No Redis, no paid queue |
-| CI | Existing GitHub Actions free runners | Free; CI runs tests and checks only, no Docker build job added |
+| CI | Existing GitHub Actions free runners | Free; CI runs tests, checks, frontend build, and a non-deploying Docker build validation step (added in the final phase; not yet run in GitHub Actions) |
 
 No cloud resources were created in this task. No final production deployment
 was performed. The zero-cost single-process deployment remains the production
 target until a container platform is explicitly approved and paid-resource
-implications are accepted.
+implications are accepted. The final phase prepared the single-instance Render
+Free + Atlas M0 deployment; see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).

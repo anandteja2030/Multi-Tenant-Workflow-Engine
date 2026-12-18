@@ -199,6 +199,21 @@ const envSchema = z.object({
 
   // Trust only the Render proxy hop in production. Keep 0 locally and in tests.
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+
+  // Public OpenAPI and Swagger UI routes. Enabled outside production and
+  // disabled in production unless explicitly set to true.
+  API_DOCS_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
+
+  // Outbound HTTP task destination policy. In production, loopback, private,
+  // link-local, reserved, and cloud metadata destinations are blocked by
+  // default. Set true only for trusted local test or staging targets.
+  HTTP_TASK_ALLOW_PRIVATE_NETWORK: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
 });
 
 const result = envSchema.safeParse(process.env);

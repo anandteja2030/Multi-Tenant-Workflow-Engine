@@ -175,4 +175,7 @@ docker image rm workflow-engine:local
 The approved zero-cost production target remains Render Free single-instance
 deployment, which does not require Docker. Do not deploy the Compose stack to a
 paid host. The image and worker manifests are prepared for environments that
-can run containers; the final production deployment is not part of this task.
+can run containers. The final phase added a non-deploying `docker build`
+validation step to GitHub Actions; it was not run locally because Docker is
+unavailable. See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for the manual
+zero-cost deployment steps. Live deployment was not performed.

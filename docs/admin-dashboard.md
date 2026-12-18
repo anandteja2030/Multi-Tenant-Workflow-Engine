@@ -5,8 +5,9 @@ tenant-scoped MongoDB analytics endpoints on the existing Express API. It uses
 only real persisted workflow, execution, retry, Saga, and dead-letter data. No
 metric is fabricated, and no paid service or new running component is added.
 
-This document covers the implemented scope. Week 4 Tasks 2 and 3 and deployment
-are not started.
+This document covers the Week 4 Task 1 implemented scope. Week 4 Tasks 2 and 3
+and final deployment preparation are covered by the final report and deployment
+guide; live deployment has not been performed.
 
 ## Roles and permissions
 

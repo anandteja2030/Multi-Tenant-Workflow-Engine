@@ -1,0 +1,59 @@
+# Render Blueprint for the approved zero-cost single-instance deployment.
+# The free web service serves the Express API, WebSocket trace endpoint, and
+# the built React client from one origin. MongoDB is external (Atlas M0).
+# Secrets are never stored here: sync: false asks Render to prompt for values
+# when the Blueprint is created.
+services:
+  - type: web
+    name: workflow-engine
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.12.0
+      - key: PROCESS_ROLE
+        value: all
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: workflow_engine
+      - key: MONGODB_MAX_POOL_SIZE
+        value: "10"
+      - key: API_KEY_PEPPER
+        sync: false
+      - key: API_KEY_PEPPER_VERSION
+        value: "1"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: EXECUTION_AUTO_DRIVE_RETRIES
+        value: "true"
+      - key: HTTP_TASK_ALLOW_PRIVATE_NETWORK
+        value: "false"
+      - key: API_DOCS_ENABLED
+        value: "false"
+      - key: RATE_LIMIT_IP_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_IP_MAX
+        value: "100"
+      - key: RATE_LIMIT_TENANT_WINDOW_MS
+        value: "60000"
+      - key: RATE_LIMIT_TENANT_MAX
+        value: "60"
+      - key: RETRY_SCHEDULER_POLL_INTERVAL_MS
+        value: "1000"
+      - key: RETRY_SCHEDULER_BATCH_SIZE
+        value: "20"
+      - key: RETRY_CLAIM_TTL_MS
+        value: "60000"
+      - key: SANDBOX_MAX_CONCURRENT_WORKERS
+        value: "2"
+      - key: WS_TRACE_MAX_CONNECTIONS_PER_TENANT
+        value: "20"

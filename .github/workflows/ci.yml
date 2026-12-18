@@ -1,4 +1,4 @@
-name: Week 1 CI
+name: CI
 
 on:
   push:
@@ -37,3 +37,8 @@ jobs:
 
       - name: Run backend syntax checks and frontend production build
         run: npm run check
+
+      # Validates that the production image builds on GitHub's Docker-enabled
+      # runner. No image is pushed and no deployment is performed.
+      - name: Validate production Docker build
+        run: docker build -t workflow-engine:ci .

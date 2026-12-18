@@ -146,6 +146,8 @@ export async function startApiServer({
     RATE_LIMIT_TENANT_WINDOW_MS: '60000',
     RATE_LIMIT_TENANT_MAX: '100000',
     LOAD_TEST_METRICS_FILE: metricsFile,
+    // Load tests call only the local mock external server.
+    HTTP_TASK_ALLOW_PRIVATE_NETWORK: 'true',
     ...envOverrides,
   };
 

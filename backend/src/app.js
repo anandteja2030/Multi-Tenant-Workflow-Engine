@@ -110,10 +110,15 @@ export function createApp({
   );
   app.use(express.json({ limit: '256kb' }));
 
-  // Health, readiness, and API documentation are public and not rate-limited.
+  // Health and readiness are public and not rate-limited. API documentation
+  // is public outside production and disabled in production unless explicitly
+  // enabled with API_DOCS_ENABLED=true.
   app.get('/api/v1/health', livenessHandler);
   app.get('/api/v1/ready', readinessHandler);
-  app.use('/api/v1', createDocsRouter());
+  const docsEnabled = env.API_DOCS_ENABLED ?? env.NODE_ENV !== 'production';
+  if (docsEnabled) {
+    app.use('/api/v1', createDocsRouter());
+  }
 
   // IP rate limit before authentication on all other API routes.
   const rateLimiters = createRateLimiters(rateLimitConfig);

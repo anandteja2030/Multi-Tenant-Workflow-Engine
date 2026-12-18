@@ -1,4 +1,129 @@
+import { BlockList, isIP } from 'node:net';
+import { env } from '../../config/env.js';
 import { NodeExecutionError } from './execution.errors.js';
+
+const METADATA_HOSTNAMES = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.google',
+  'metadata',
+  'instance-data',
+  'instance-data.ec2.internal',
+]);
+
+const BLOCKED_IPV4 = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+]) {
+  BLOCKED_IPV4.addSubnet(network, prefix, 'ipv4');
+}
+
+const BLOCKED_IPV6 = new BlockList();
+for (const [network, prefix] of [
+  // ::/96 covers IPv4-compatible IPv6 forms; ::ffff:0:0/96 covers mapped forms.
+  ['::', 96],
+  ['::ffff:0:0', 96],
+  ['64:ff9b::', 96],
+  ['100::', 64],
+  ['2001:db8::', 32],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+]) {
+  BLOCKED_IPV6.addSubnet(network, prefix, 'ipv6');
+}
+
+export function isPrivateNetworkAllowed(options = {}) {
+  if (typeof options.allowPrivateNetwork === 'boolean') {
+    return options.allowPrivateNetwork;
+  }
+  if (typeof env.HTTP_TASK_ALLOW_PRIVATE_NETWORK === 'boolean') {
+    return env.HTTP_TASK_ALLOW_PRIVATE_NETWORK;
+  }
+  return env.NODE_ENV !== 'production';
+}
+
+export function isMetadataHostname(rawHostname) {
+  const hostname = String(rawHostname ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  return METADATA_HOSTNAMES.has(hostname);
+}
+
+export function isBlockedHostname(rawHostname) {
+  const hostname = String(rawHostname ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  return (
+    isMetadataHostname(hostname) ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.internal') ||
+    hostname === 'localhost.localdomain'
+  );
+}
+
+function ipv4FromHexGroups(highHex, lowHex) {
+  const high = Number.parseInt(highHex, 16);
+  const low = Number.parseInt(lowHex, 16);
+  if (!Number.isInteger(high) || !Number.isInteger(low)) return null;
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/** Normalizes a literal IPv4 or IPv6 address, including IPv4-mapped IPv6. */
+export function normalizeIpAddress(rawAddress) {
+  if (typeof rawAddress !== 'string') return null;
+  let address = rawAddress.trim().toLowerCase();
+  if (address.startsWith('[') && address.endsWith(']')) {
+    address = address.slice(1, -1);
+  }
+  const zoneIndex = address.indexOf('%');
+  if (zoneIndex !== -1) {
+    address = address.slice(0, zoneIndex);
+  }
+  if (address.startsWith('::ffff:')) {
+    const tail = address.slice(7);
+    if (isIP(tail) === 4) {
+      return { address: tail, family: 4 };
+    }
+    const hexGroups = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexGroups) {
+      const mapped = ipv4FromHexGroups(hexGroups[1], hexGroups[2]);
+      if (mapped) return { address: mapped, family: 4 };
+    }
+  }
+  const family = isIP(address);
+  if (family === 4 || family === 6) {
+    return { address, family };
+  }
+  return null;
+}
+
+export function isBlockedIpAddress(rawAddress) {
+  const normalized = normalizeIpAddress(rawAddress);
+  if (!normalized) return false;
+  if (normalized.family === 4) {
+    return BLOCKED_IPV4.check(normalized.address, 'ipv4');
+  }
+  return BLOCKED_IPV6.check(normalized.address, 'ipv6');
+}
 
 export function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -158,7 +283,7 @@ export function validateHeaders(headers) {
   return normalized;
 }
 
-export function validateHttpUrl(rawUrl) {
+export function validateHttpUrl(rawUrl, options = {}) {
   if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0 || rawUrl.length > 1000) {
     throw new NodeExecutionError('INVALID_TASK_CONFIG', 'A valid HTTP URL is required.');
   }
@@ -182,11 +307,20 @@ export function validateHttpUrl(rawUrl) {
   if (url.hostname.length === 0) {
     throw new NodeExecutionError('INVALID_TASK_CONFIG', 'A valid HTTP URL is required.');
   }
-  if (
-    url.hostname.toLowerCase() === '169.254.169.254' ||
-    url.hostname.toLowerCase() === 'metadata.google.internal'
-  ) {
+
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (isMetadataHostname(hostname)) {
     throw new NodeExecutionError('INVALID_TASK_CONFIG', 'The task URL host is not allowed.');
+  }
+
+  if (!isPrivateNetworkAllowed(options)) {
+    const literal = normalizeIpAddress(hostname);
+    if ((literal && isBlockedIpAddress(literal.address)) || isBlockedHostname(hostname)) {
+      throw new NodeExecutionError(
+        'INVALID_TASK_CONFIG',
+        'The task URL host is not allowed in this environment.',
+      );
+    }
   }
 
   return url.toString();

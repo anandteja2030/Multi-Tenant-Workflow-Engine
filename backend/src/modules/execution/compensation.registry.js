@@ -52,6 +52,7 @@ export function createCompensationRegistry(options = {}) {
           defaultTimeoutMs: httpDefaults.defaultTimeoutMs ?? config.timeoutMs,
           deadlineAt: context.deadlineAt ?? null,
           idempotencyKey: `${context.executionId}:${context.nodeId}:compensate`,
+          allowPrivateNetwork: httpDefaults.allowPrivateNetwork,
           fetchImpl,
           sleep,
           now,

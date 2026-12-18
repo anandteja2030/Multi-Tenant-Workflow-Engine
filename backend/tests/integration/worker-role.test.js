@@ -279,6 +279,8 @@ describe('Week 4 Task 3 process roles and worker group', () => {
       WORKER_HEALTH_HOST: '127.0.0.1',
       RETRY_SCHEDULER_POLL_INTERVAL_MS: '100',
       RETRY_SCHEDULER_BATCH_SIZE: '5',
+      // This test uses a local mock HTTP server as the external task target.
+      HTTP_TASK_ALLOW_PRIVATE_NETWORK: 'true',
     });
 
     try {

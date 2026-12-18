@@ -9,8 +9,10 @@ dashboard and analytics), Week 4 Task 2 (local concurrent workflow stress
 benchmarks and measurement instrumentation), and Week 4 Task 3 (Docker
 containerization and prepared retry-worker deployment architecture) extend the
 same architecture and are implemented. Workflow publishing, immutable versions,
-Week 2 Task 3 Change Streams, distributed execution workers, and final
-production deployment are not implemented. This document remains the authority
+Week 2 Task 3 Change Streams, event-triggered execution, and distributed
+execution workers are not implemented. The final phase added production
+configuration, `render.yaml`, SSRF egress protection, and release docs; live
+deployment is prepared but **not performed** (no credentials/live URL). This document remains the authority
 for implementation decisions; see the implementation notes at the end.
 
 **Deployment target:** A public zero-cost demonstration deployment on MongoDB

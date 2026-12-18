@@ -1,8 +1,13 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { NodeExecutionError } from './execution.errors.js';
 import { parseRetryAfterHeader, parseRetryPolicy } from './retry.policy.js';
 import {
   assertAllowedKeys,
+  isBlockedHostname,
+  isBlockedIpAddress,
   isPlainObject,
+  isPrivateNetworkAllowed,
+  normalizeIpAddress,
   parseIntegerSetting,
   validateBody,
   validateHeaders,
@@ -65,7 +70,9 @@ export function parseHttpRequestConfig(config, options = {}) {
 
   assertAllowedKeys(config, ALLOWED_HTTP_KEYS, 'HTTP task configuration');
 
-  const url = validateHttpUrl(config.url);
+  const url = validateHttpUrl(config.url, {
+    allowPrivateNetwork: isPrivateNetworkAllowed(options),
+  });
   const method =
     typeof config.method === 'string' && config.method.trim() !== ''
       ? config.method.trim().toUpperCase()
@@ -134,6 +141,46 @@ function hasHeader(headers, name) {
 }
 
 /**
+ * Blocks loopback, private, link-local, reserved, and cloud metadata
+ * destinations when private-network egress is not explicitly allowed. DNS
+ * names are resolved before each request; redirects are never followed.
+ */
+async function assertDestinationAllowed(rawUrl, { allowPrivateNetwork, lookupImpl }) {
+  if (allowPrivateNetwork) return;
+
+  const url = new URL(rawUrl);
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+
+  if (isBlockedHostname(hostname)) {
+    throw new NodeExecutionError('INVALID_TASK_CONFIG', 'The task URL host is not allowed.');
+  }
+
+  const literal = normalizeIpAddress(hostname);
+  if (literal) {
+    if (isBlockedIpAddress(literal.address)) {
+      throw new NodeExecutionError(
+        'HTTP_TASK_BLOCKED',
+        'The task URL host is not allowed in this environment.',
+      );
+    }
+    return;
+  }
+
+  const records = await lookupImpl(hostname, { all: true, verbatim: true });
+  const addresses = Array.isArray(records) ? records : [records];
+  for (const record of addresses) {
+    const address = typeof record === 'string' ? record : record?.address;
+    const normalized = normalizeIpAddress(address);
+    if (!normalized || isBlockedIpAddress(normalized.address)) {
+      throw new NodeExecutionError(
+        'HTTP_TASK_BLOCKED',
+        'The task URL host is not allowed in this environment.',
+      );
+    }
+  }
+}
+
+/**
  * Performs one HTTP request attempt with a hard timeout. Retry policy,
  * classification, backoff, and durable scheduling are handled by the execution
  * engine so every attempt is persisted before the next attempt starts.
@@ -147,6 +194,8 @@ export async function performHttpRequest(config, options = {}) {
   const idempotencyKey = options.idempotencyKey ?? config.idempotencyKey ?? null;
   const defaultTimeoutMs = options.defaultTimeoutMs ?? config.timeoutMs;
   const attemptNumber = Number.isInteger(options.attemptNumber) ? options.attemptNumber : 1;
+  const allowPrivateNetwork = isPrivateNetworkAllowed(options);
+  const lookupImpl = options.lookupImpl ?? dnsLookup;
 
   if (typeof fetchImpl !== 'function') {
     throw new NodeExecutionError('HTTP_TASK_UNAVAILABLE', 'HTTP requests are not available.');
@@ -184,6 +233,12 @@ export async function performHttpRequest(config, options = {}) {
   timer.unref?.();
 
   try {
+    await assertDestinationAllowed(config.url, { allowPrivateNetwork, lookupImpl });
+    if (controller.signal.aborted) {
+      throw httpError('HTTP_TASK_TIMEOUT', 'HTTP task timed out.', {
+        networkCategory: 'CONNECTION_TIMEOUT',
+      });
+    }
     const response = await fetchImpl(config.url, {
       method: config.method,
       headers,

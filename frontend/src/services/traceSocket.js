@@ -4,7 +4,7 @@ export function getTraceWebSocketUrl() {
   const configured = import.meta.env?.VITE_WS_URL;
   if (configured) return configured;
 
-  const apiBase = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+  const apiBase = import.meta.env?.VITE_API_BASE_URL || '/api/v1';
   const base =
     typeof window !== 'undefined' && window.location?.origin
       ? new URL(apiBase, window.location.origin)
