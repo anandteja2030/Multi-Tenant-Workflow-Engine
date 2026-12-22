@@ -1023,6 +1023,32 @@ does not document Change Streams or other unimplemented features.
 The final handout and audit are in
 [docs/FINAL_PROJECT_REPORT.md](docs/FINAL_PROJECT_REPORT.md).
 
+**Deploy in 5 steps (free):**
+
+1. Create a free MongoDB Atlas cluster, database user, and network rule, then
+   copy the `mongodb+srv://` URI (Section 4 of the deployment guide).
+2. Open the Render Blueprint link:
+   <https://render.com/deploy?repo=https://github.com/anandteja2030/Multi-Tenant-Workflow-Engine>
+3. Sign in to Render, connect GitHub, and enter `MONGODB_URI` and
+   `API_KEY_PEPPER` when prompted. Keep the plan **Free**.
+4. After the first deploy is live, provision your owner key from a machine that
+   can reach Atlas (Section 5 of the guide):
+
+   ```bash
+   MONGODB_URI='<Atlas M0 URI>' MONGODB_DB_NAME=workflow_engine \
+   API_KEY_PEPPER='<same pepper value>' \
+   npm run provision --workspace backend -- \
+     --name "Demo tenant" --slug demo-tenant --role platform_admin
+   ```
+
+5. Open `https://<service>.onrender.com`, paste the key in the editor toolbar,
+   and use the app. `CLIENT_ORIGIN` is not needed: Render sets
+   `RENDER_EXTERNAL_URL`, and the backend uses it automatically. Set
+   `CLIENT_ORIGIN` only for a custom domain.
+
+Render Free sleeps after 15 idle minutes and wakes in about one minute. Atlas
+free clusters have 512 MB storage and pause after 30 days with no connections.
+
 - Architecture: one Render Free web service runs `PROCESS_ROLE=all` and
   serves `/api/v1`, the WebSocket trace endpoint, and the built React
   `frontend/dist` from one HTTPS origin. MongoDB Atlas M0 stores one shared
@@ -1035,8 +1061,8 @@ The final handout and audit are in
   `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false`, `API_DOCS_ENABLED=false`,
   `TRUST_PROXY_HOPS=1`, and same-origin `/api/v1` frontend requests.
 - Render Blueprint: [render.yaml](render.yaml) defines a free Node web service
-  on branch `main` with build `npm ci && npm run build`, start `npm start`,
-  health path `/api/v1/health`, and prompts for secret values.
+  on branch `main` with build `npm ci --include=dev && npm run build`, start
+  `npm start`, health path `/api/v1/health`, and prompts for secret values.
 - Manual steps: Atlas M0 cluster/user/network setup, Render service creation,
   env values, tenant provisioning, live verification, and rollback are in
   [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). Free-tier limits and

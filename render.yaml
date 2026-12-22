@@ -2,14 +2,19 @@
 # The free web service serves the Express API, WebSocket trace endpoint, and
 # the built React client from one origin. MongoDB is external (Atlas M0).
 # Secrets are never stored here: sync: false asks Render to prompt for values
-# when the Blueprint is created.
+# when the Blueprint is created. Render sets RENDER_EXTERNAL_URL
+# (https://<service>.onrender.com) automatically for a web service; the backend
+# uses it as CLIENT_ORIGIN when CLIENT_ORIGIN is not set.
 services:
   - type: web
     name: workflow-engine
     runtime: node
     plan: free
     branch: main
-    buildCommand: npm ci && npm run build
+    # NODE_ENV=production is set during the build too, and plain npm ci then
+    # skips devDependencies. Vite and the React plugin are build
+    # devDependencies, so --include=dev is required.
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/v1/health
     envVars:
@@ -19,8 +24,8 @@ services:
         value: 22.12.0
       - key: PROCESS_ROLE
         value: all
-      - key: CLIENT_ORIGIN
-        sync: false
+      # CLIENT_ORIGIN is optional on Render: the backend uses
+      # RENDER_EXTERNAL_URL. Set it only for a custom domain.
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME

@@ -167,7 +167,8 @@ Detailed procedures are in [FAILURE_RECOVERY.md](FAILURE_RECOVERY.md).
 - In split `api`/`worker` mode, worker-emitted events are not bridged to API
   WebSocket clients. Use REST polling/reconciliation for durable updates.
 - Origin checks accept the configured `CLIENT_ORIGIN` or same request host.
-  Set `CLIENT_ORIGIN` to the final HTTPS service URL after Render assigns it.
+  On Render, `CLIENT_ORIGIN` defaults to the automatic `RENDER_EXTERNAL_URL`;
+  set it only for a custom domain.
 
 ## 6. Worker role operations (prepared split/container mode only)
 

@@ -44,7 +44,7 @@ contains only `REPLACE_ME` placeholders and is excluded from
 | --- | --- | --- | --- |
 | `NODE_ENV` | `development` | `development`, `test`, `production` | Containers set `production`. |
 | `PORT` | `5000` | 1–65535 | API HTTP/WebSocket port. |
-| `CLIENT_ORIGIN` | `http://localhost:5173` | Valid URL | Browser CORS origin and WebSocket origin check. Set to the public HTTPS origin in production; same-origin Compose default is `http://localhost:5000`. |
+| `CLIENT_ORIGIN` | `http://localhost:5173`, or `RENDER_EXTERNAL_URL` when Render sets it | Valid URL | Browser CORS origin and WebSocket origin check. On Render the backend uses the automatic `RENDER_EXTERNAL_URL` (e.g. `https://<service>.onrender.com`); set `CLIENT_ORIGIN` for a custom domain or a non-Render host. Same-origin Compose default is `http://localhost:5000`. |
 | `TRUST_PROXY_HOPS` | `0` | 0–5 | Number of trusted proxy hops. `0` locally/direct; `1` behind one Ingress or Render proxy. Do not over-trust. |
 | `API_DOCS_ENABLED` | unset | `true`, `false` | Public OpenAPI/Swagger routes. Enabled outside production and disabled in production unless explicitly `true`. |
 | `HTTP_TASK_ALLOW_PRIVATE_NETWORK` | unset | `true`, `false` | Outbound HTTP task destination policy. Default `false` in production (blocks loopback, private, link-local, reserved, mapped, and metadata hosts) and `true` outside production for local test mocks. Set `true` only for trusted local/staging targets. |

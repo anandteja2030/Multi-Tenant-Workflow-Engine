@@ -75,7 +75,7 @@ settings. `backend/.env.production.example` contains placeholders only.
 | Database | `MONGODB_MAX_POOL_SIZE` | `10` (range 1–100; one API process = at most 10 app connections) |
 | Auth | `API_KEY_PEPPER` | Random secret at least 32 characters, stored only in host secrets. Never put in `VITE_` vars or Git. |
 | Auth | `API_KEY_PEPPER_VERSION` | `1` |
-| CORS / WS origin | `CLIENT_ORIGIN` | Public HTTPS service origin, e.g. `https://<service>.onrender.com` |
+| CORS / WS origin | `CLIENT_ORIGIN` | Optional on Render: defaults to Render's automatic `RENDER_EXTERNAL_URL` (e.g. `https://<service>.onrender.com`). Set only for a custom domain or a non-Render host. |
 | Proxy / HTTPS | `TRUST_PROXY_HOPS` | `1` behind Render's single proxy hop; `0` locally |
 | Rate limits | `RATE_LIMIT_IP_WINDOW_MS` / `RATE_LIMIT_IP_MAX` | `60000` / `100` |
 | Rate limits | `RATE_LIMIT_TENANT_WINDOW_MS` / `RATE_LIMIT_TENANT_MAX` | `60000` / `60` |
@@ -112,9 +112,10 @@ instance.
   code 1.
 - Missing `API_KEY_PEPPER` for the API role exits with code 1.
 - Missing `MONGODB_URI` exits with code 1.
-- Missing `CLIENT_ORIGIN` uses the schema default `http://localhost:5173`;
-  **you must set it to the public HTTPS origin** in production for correct
-  CORS/WebSocket origin behavior.
+- Missing `CLIENT_ORIGIN` uses `RENDER_EXTERNAL_URL` when Render sets it, and
+  `http://localhost:5173` otherwise. On Render with the default `onrender.com`
+  URL, no manual value is needed. Set `CLIENT_ORIGIN` for a custom domain or a
+  non-Render host. A value that is not a valid URL exits with code 1.
 - Invalid `MONGODB_URI` or database name fails safely without printing the
   URI.
 - Production 5xx responses hide internal error messages; 404/401/403/429 use
@@ -148,8 +149,8 @@ Atlas UI after you authorize account setup:
      deployment notes.
    - Never allow unrestricted access with an admin user or weak password.
 5. Select **Connect -> Drivers -> Node.js** and copy the `mongodb+srv://` URI.
-   Replace the user/password placeholders and confirm the database path is
-   `/workflow_engine`. Keep this URI out of files, shell history, tickets, and
+   Replace the user/password placeholders (percent-encode special characters
+   in the password) and confirm the database path is `/workflow_engine`. Keep this URI out of files, shell history, tickets, and
    chat. It goes only into Render environment settings.
 6. Do not delete or modify existing data during setup.
 
@@ -181,6 +182,10 @@ Atlas UI after you authorize account setup:
 
 ## 5. Render deployment
 
+Fast path: open
+<https://render.com/deploy?repo=https://github.com/anandteja2030/Multi-Tenant-Workflow-Engine>
+to start the Blueprint.
+
 Use either the Blueprint (`render.yaml`) or manual Web Service creation. Do
 not add a paid service, paid worker, paid Key Value instance, or payment
 method.
@@ -194,7 +199,7 @@ method.
 | Runtime | Node |
 | Node version | `22.12.0` (`NODE_VERSION` in `render.yaml`; hot path also works on Node 24 LTS; CI uses Node 22) |
 | Root directory | Repository root (blank) |
-| Build command | `npm ci && npm run build` |
+| Build command | `npm ci --include=dev && npm run build` (`NODE_ENV=production` is set during the build, and plain `npm ci` then skips the Vite build devDependencies) |
 | Start command | `npm start` |
 | Health check path | `/api/v1/health` |
 | Readiness path | `/api/v1/ready` (returns 503 until MongoDB is reachable) |
@@ -205,8 +210,7 @@ method.
 
 ### Option A: Blueprint (`render.yaml`)
 
-1. Push the final release commit to `origin/main` (already done by the release
-   process).
+1. Push the final release commit to `origin/main`.
 2. Sign in to Render, choose **New -> Blueprint**, and connect GitHub if
    prompted. Select the repository and branch `main`.
 3. Render reads `render.yaml` and shows one free web service
@@ -215,30 +219,28 @@ method.
    - `API_KEY_PEPPER`: generate with
      `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
      and paste only into Render's secret field.
-   - `CLIENT_ORIGIN`: first use a placeholder if the final URL is not known,
-     then update it to the assigned HTTPS URL after the service is created
-     (for example `https://<service-name>.onrender.com`). Render restarts the
-     service when env vars change.
 4. Confirm the plan shows **Free** and no payment method is requested. Create
    the Blueprint and wait for the first deploy.
-5. Update `CLIENT_ORIGIN` to the actual public service URL if Render assigned
-   a suffix to the name.
+5. No `CLIENT_ORIGIN` update is needed for the default `onrender.com` URL:
+   Render sets `RENDER_EXTERNAL_URL`, and the backend uses it. Set
+   `CLIENT_ORIGIN=https://<custom-domain>` only when you attach a custom domain.
 
 ### Option B: Manual Web Service
 
 1. In Render choose **New -> Web Service** and connect the GitHub repository
    `anandteja2030/Multi-Tenant-Workflow-Engine`.
 2. Set name, region, branch `main`, runtime Node, plan **Free**.
-3. Set build command `npm ci && npm run build`, start command `npm start`,
-   health check path `/api/v1/health`.
+3. Set build command `npm ci --include=dev && npm run build`, start command
+   `npm start`, health check path `/api/v1/health`.
 4. Add environment variables from Section 3 (or copy the keys from
    `backend/.env.production.example`). Use **Add Secret** / secret env fields
    for `MONGODB_URI` and `API_KEY_PEPPER`; do not add secrets as build-time
    frontend variables.
 5. Set `NODE_VERSION=22.12.0`, `NODE_ENV=production`, `PROCESS_ROLE=all`,
    `MONGODB_DB_NAME=workflow_engine`, `TRUST_PROXY_HOPS=1`,
-   `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false`, `API_DOCS_ENABLED=false`, and
-   `CLIENT_ORIGIN=https://<assigned-service-url>`.
+   `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false`, and `API_DOCS_ENABLED=false`.
+   `CLIENT_ORIGIN` is optional on Render (it uses `RENDER_EXTERNAL_URL`); set
+   it only for a custom domain.
 6. Create the service and watch the deploy logs. The service is not ready
    until `/api/v1/ready` returns 200.
 
@@ -253,12 +255,15 @@ from a machine that can reach Atlas (not from committed files), using the same
 MONGODB_URI='<Atlas M0 URI>' MONGODB_DB_NAME=workflow_engine \
 API_KEY_PEPPER='<same pepper value>' \
 npm run provision --workspace backend -- \
-  --name "Demo tenant" --slug demo-tenant --role tenant_admin
+  --name "Demo tenant" --slug demo-tenant --role platform_admin
 ```
 
-The raw API key is printed once. Store it securely and do not paste it into
-source control, issue trackers, or shared logs. The provisioning script creates
-the tenant record and hashed key only; it creates no database per tenant.
+The machine that runs this command must be allowed by the Atlas network
+access list. Use `--role platform_admin` for the owner key (it can read both
+dashboard tabs), or `--role tenant_admin` for a tenant-only admin key. The raw
+API key is printed once. Store it securely and do not paste it into source
+control, issue trackers, or shared logs. The provisioning script creates the
+tenant record and hashed key only; it creates no database per tenant.
 
 ## 6. Verification after deployment (manual)
 
@@ -317,7 +322,7 @@ them only after the service is live and authorized; keep them non-destructive.
 
 ## 7. Deployment and restart behavior
 
-- Render builds with `npm ci && npm run build`, then starts `npm start`
+- Render builds with `npm ci --include=dev && npm run build`, then starts `npm start`
   (`node backend/src/server.js`). Only production dependencies are needed at
   run time; the build uses dev dependencies for Vite.
 - On deploy or restart, the process starts once, connects to Atlas, ensures
@@ -345,7 +350,7 @@ them only after the service is live and authorized; keep them non-destructive.
   deploy -> **Rollback** (or redeploy a previous commit). This does not rewrite
   Git history and does not force-push.
 - Environment changes take effect on restart; keep a secure record of known
-  good values for `MONGODB_URI`, `API_KEY_PEPPER`, and `CLIENT_ORIGIN`.
+  good values for `MONGODB_URI`, `API_KEY_PEPPER`, and `CLIENT_ORIGIN` (if set).
 - Database rollback is separate: there is no automatic backup on the free
   tier. Use manual `mongodump` exports before risky changes and restore into a
   safe database with `mongorestore`; never delete data to "fix" a deploy.
@@ -371,8 +376,9 @@ as an optional worker HPA only and is **not live**.
    database user, and network access rule.
 2. Create/authorize a Render account and create the free web service using
    `render.yaml` or the manual settings above.
-3. Provide `MONGODB_URI`, `API_KEY_PEPPER`, and the final `CLIENT_ORIGIN` in
-   Render environment settings. Never put them in Git or chat.
+3. Provide `MONGODB_URI` and `API_KEY_PEPPER` in Render environment settings
+   (set `CLIENT_ORIGIN` only for a custom domain). Never put them in Git or
+   chat.
 4. Provision the first tenant and API key internally.
 5. Run the non-destructive live verification in Section 6 and record the
    verified URL and results separately. Until then, no live URL is claimed.

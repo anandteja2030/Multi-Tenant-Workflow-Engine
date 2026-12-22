@@ -302,7 +302,8 @@ heartbeat closes dead sockets; events may be missed.
 1. If the service was asleep or redeployed, wake/reload the page and let the
    client reconnect with a new ticket.
 2. Check `CLIENT_ORIGIN` matches the public HTTPS origin; WebSocket origin
-   checks use it (same-host origin is also accepted).
+   checks use it (same-host origin is also accepted). On Render, leave
+   `CLIENT_ORIGIN` unset to use the automatic `RENDER_EXTERNAL_URL`.
 3. If tickets fail, confirm the API key is valid, not revoked/expired, has
    `executions:read`, and owns the execution; ticket TTL is 30 s by default.
 4. Do not expose API keys in WebSocket URLs or query strings.
@@ -353,7 +354,7 @@ heartbeat closes dead sockets; events may be missed.
 | Mistake | Effect | Safe fix |
 | --- | --- | --- |
 | `NODE_ENV` not `production` | Dev error details, docs enabled, private HTTP task egress allowed by default | Set `NODE_ENV=production` and restart |
-| Missing/invalid `CLIENT_ORIGIN` | Wrong CORS and WebSocket origin checks | Set exact `https://<service>.onrender.com`; restart |
+| Wrong `CLIENT_ORIGIN` | Wrong CORS and WebSocket origin checks | Leave it unset on Render to use `RENDER_EXTERNAL_URL`, or set the exact `https://<service>.onrender.com` (or custom domain) URL; restart |
 | Missing `API_KEY_PEPPER` or shorter than 32 chars | API exits 1 at startup | Set a >=32-character secret in host settings; restart |
 | Wrong `TRUST_PROXY_HOPS` | Wrong client IP for IP rate limits | `1` behind Render, `0` local/no proxy |
 | `HTTP_TASK_ALLOW_PRIVATE_NETWORK=true` in production | Allows loopback/private/metadata targets (metadata hosts still blocked) | Set `false` and restart; use only for trusted local mocks |

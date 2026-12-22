@@ -131,8 +131,9 @@ triggered. This step has not yet run in GitHub Actions.
 Before going live on Render Free + Atlas M0:
 
 - Keep `NODE_ENV=production`, `HTTP_TASK_ALLOW_PRIVATE_NETWORK=false`,
-  `API_DOCS_ENABLED=false`, `TRUST_PROXY_HOPS=1`, and exact
-  `CLIENT_ORIGIN=https://<service>.onrender.com`.
+  `API_DOCS_ENABLED=false`, and `TRUST_PROXY_HOPS=1`. Leave `CLIENT_ORIGIN`
+  unset on Render so it uses the automatic `RENDER_EXTERNAL_URL`; set the exact
+  `https://...` origin only for a custom domain or non-Render host.
 - Store `MONGODB_URI` and `API_KEY_PEPPER` only in Render secret settings;
   never in Git, build commands, `VITE_` vars, or logs. Generate the pepper
   randomly (>= 32 chars).
