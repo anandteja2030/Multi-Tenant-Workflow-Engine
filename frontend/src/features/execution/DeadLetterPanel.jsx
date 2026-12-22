@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getApiErrorMessage } from '../../services/apiClient.js';
+import {
+  getApiErrorMessage,
+  hasApiKey,
+  subscribeApiKey,
+} from '../../services/apiClient.js';
 import { executionApi } from '../../services/executionApi.js';
 
 function shortId(value) {
@@ -23,6 +27,7 @@ export default function DeadLetterPanel() {
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [keyPresent, setKeyPresent] = useState(() => hasApiKey());
 
   const loadRecords = useCallback(async () => {
     setLoading(true);
@@ -37,9 +42,18 @@ export default function DeadLetterPanel() {
     }
   }, []);
 
+  useEffect(() => subscribeApiKey((present) => setKeyPresent(present)), []);
+
   useEffect(() => {
+    if (!keyPresent) {
+      setRecords([]);
+      setSelected(null);
+      setNotice(null);
+      setLoading(false);
+      return;
+    }
     loadRecords();
-  }, [loadRecords]);
+  }, [keyPresent, loadRecords]);
 
   const inspect = async (dlqId) => {
     setBusyId(dlqId);
@@ -99,7 +113,7 @@ export default function DeadLetterPanel() {
           type="button"
           className="button button--secondary button--small"
           onClick={loadRecords}
-          disabled={loading}
+          disabled={loading || !keyPresent}
         >
           {loading ? 'Loading…' : 'Refresh'}
         </button>
@@ -113,8 +127,9 @@ export default function DeadLetterPanel() {
 
       {records.length === 0 ? (
         <p className="trace-hint">
-          No dead-letter records are visible for this API key. DLQ access needs dlq:read or
-          dlq:write scope.
+          {keyPresent
+            ? 'No dead-letter records are visible for this API key. DLQ access needs dlq:read or dlq:write scope.'
+            : 'Set an API key to see dead-letter records.'}
         </p>
       ) : (
         <ul className="dlq-list">

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { hasApiKey, subscribeApiKey } from '../../services/apiClient.js';
 import { useWorkflowStore } from '../workflows/canvas/workflowStore.js';
 import { NODE_TRACE_LABELS } from './traceState.js';
 import { useTraceStore } from './traceStore.js';
@@ -62,8 +63,17 @@ export default function ExecutionTracePanel() {
       return undefined;
     }
     disconnect();
-    useTraceStore.getState().refreshExecutions(workflowId);
+    if (hasApiKey()) {
+      useTraceStore.getState().refreshExecutions(workflowId);
+    }
+    const unsubscribe = subscribeApiKey((present) => {
+      useTraceStore.getState().disconnect();
+      if (present) {
+        useTraceStore.getState().refreshExecutions(workflowId);
+      }
+    });
     return () => {
+      unsubscribe();
       useTraceStore.getState().disconnect();
     };
   }, [workflowId, disconnect]);

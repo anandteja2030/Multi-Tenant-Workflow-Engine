@@ -3,13 +3,32 @@ import axios from 'axios';
 // Demo API keys may live only in memory. Never use localStorage or
 // sessionStorage, and never put a key in frontend environment files.
 let apiKey = null;
+const apiKeyListeners = new Set();
 
 export function setApiKey(key) {
-  apiKey = typeof key === 'string' && key.trim() !== '' ? key.trim() : null;
+  const nextKey = typeof key === 'string' && key.trim() !== '' ? key.trim() : null;
+  if (nextKey === apiKey) return;
+  apiKey = nextKey;
+  for (const listener of [...apiKeyListeners]) {
+    try {
+      listener(apiKey !== null);
+    } catch {
+      // One failing listener must not block the others.
+    }
+  }
 }
 
 export function hasApiKey() {
   return apiKey !== null;
+}
+
+// Lets panels reload their data when the in-memory key is set or cleared.
+export function subscribeApiKey(listener) {
+  if (typeof listener !== 'function') return () => {};
+  apiKeyListeners.add(listener);
+  return () => {
+    apiKeyListeners.delete(listener);
+  };
 }
 
 // Default to the same-origin API path. Local development sets

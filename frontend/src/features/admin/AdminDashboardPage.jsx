@@ -716,7 +716,7 @@ export default function AdminDashboardPage() {
     const skip = state.failures.pagination.skip ?? 0;
     dispatch({ type: 'FAILURES_LOAD_START' });
     adminApi
-      .getTenantFailures({ ...query, limit: 5, skip })
+      .getTenantFailures({ from: query.from, to: query.to, limit: 5, skip })
       .then((payload) => {
         if (!cancelled) dispatch({ type: 'FAILURES_LOAD_SUCCESS', payload });
       })
@@ -743,7 +743,7 @@ export default function AdminDashboardPage() {
     const skip = state.tenants.pagination.skip ?? 0;
     dispatch({ type: 'TENANTS_LOAD_START' });
     adminApi
-      .getPlatformTenants({ ...query, limit: 10, skip })
+      .getPlatformTenants({ from: query.from, to: query.to, limit: 10, skip })
       .then((payload) => {
         if (!cancelled) dispatch({ type: 'TENANTS_LOAD_SUCCESS', payload });
       })

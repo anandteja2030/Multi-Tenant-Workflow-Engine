@@ -9,7 +9,11 @@ import NodePalette from '../features/workflows/canvas/NodePalette.jsx';
 import ValidationPanel from '../features/workflows/canvas/ValidationPanel.jsx';
 import WorkflowCanvas from '../features/workflows/canvas/WorkflowCanvas.jsx';
 import { useWorkflowStore } from '../features/workflows/canvas/workflowStore.js';
-import { getApiErrorMessage } from '../services/apiClient.js';
+import {
+  getApiErrorMessage,
+  hasApiKey,
+  subscribeApiKey,
+} from '../services/apiClient.js';
 import { workflowApi } from '../services/workflowApi.js';
 import '../styles/workflow-editor.css';
 
@@ -26,22 +30,40 @@ export default function WorkflowEditorPage() {
     if (!workflowId || workflowId === currentWorkflowId) return undefined;
 
     let cancelled = false;
-    setLoading(true);
+    const load = () => {
+      setLoading(true);
+      workflowApi
+        .getWorkflow(workflowId)
+        .then((response) => {
+          if (!cancelled) loadWorkflow(response.data);
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setLoading(false);
+            setMessage('error', `Could not load workflow: ${getApiErrorMessage(error)}`);
+          }
+        });
+    };
 
-    workflowApi
-      .getWorkflow(workflowId)
-      .then((response) => {
-        if (!cancelled) loadWorkflow(response.data);
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setLoading(false);
-          setMessage('error', `Could not load workflow: ${getApiErrorMessage(error)}`);
-        }
-      });
+    // Wait for the in-memory API key instead of sending a request that fails.
+    if (hasApiKey()) {
+      load();
+    } else {
+      setLoading(false);
+      setMessage('error', 'Enter an API key in the toolbar to load this workflow.');
+    }
+
+    const unsubscribe = subscribeApiKey((present) => {
+      if (present) {
+        load();
+      } else {
+        setLoading(false);
+      }
+    });
 
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [workflowId, currentWorkflowId, loadWorkflow, setMessage, setLoading]);
 
