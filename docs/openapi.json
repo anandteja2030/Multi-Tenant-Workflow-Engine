@@ -3,7 +3,7 @@
   "info": {
     "title": "Multi-Tenant Workflow Engine API",
     "version": "0.4.0",
-    "description": "API for the multi-tenant workflow platform. Week 3 adds live execution tracing, durable retry policies, and a tenant-scoped dead-letter queue. Week 4 Task 1 adds role-based administration and tenant-scoped analytics for quotas, failure heatmaps, and execution-processing latency. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant. Admin roles are server-derived and cannot be set through the public API-key endpoints."
+    "description": "API for the multi-tenant workflow platform. It covers workflow drafts, publishing, versions, and webhook and schedule triggers, state-machine executions with Saga compensation, live execution tracing over WebSocket, durable retries, and a tenant-scoped dead-letter queue. Role-based administration and tenant-scoped analytics cover quotas, failure heatmaps, and execution-processing latency. Tenant identity comes only from a verified Bearer API key. X-Tenant-Id and client tenantId values never select a tenant. Admin roles are server-derived and cannot be set through the public API-key endpoints."
   },
   "servers": [
     {
