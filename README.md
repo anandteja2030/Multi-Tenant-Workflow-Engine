@@ -800,24 +800,17 @@ Use this when Netlify serves the web app and Render serves only the API.
 
 **Netlify (frontend):**
 
-- Base directory: `frontend`
-- Build command: `npm run build`
-- Publish directory: `dist`
+- Connect the repository root and leave the base directory empty. The included
+  [netlify.toml](netlify.toml) sets the build command (`npm run build`), the
+  publish directory (`frontend/dist`), Node.js `22.12.0`, and the single-page
+  app redirect (`/* /index.html 200`).
 - Environment variables (build-time, then trigger a new deploy):
   - `VITE_API_BASE_URL=https://<service>.onrender.com/api/v1`
   - `VITE_WS_URL=wss://<service>.onrender.com/api/v1/ws/executions`
     (optional; it is derived from the API base when unset)
-- Single-page app routing: add a redirect rule so client routes such as `/admin`
-  and `/keys` load the app:
-  - In `netlify.toml` at the repository root:
-    ```toml
-    [[redirects]]
-      from = "/*"
-      to = "/index.html"
-      status = 200
-    ```
-  - Or add a file `frontend/public/_redirects` with the line
-    `/* /index.html 200`.
+- If you do not use `netlify.toml`, set the same build values by hand and add
+  `frontend/public/_redirects` with the line `/* /index.html 200` so client
+  routes such as `/admin` and `/keys` load the app.
 
 Check these after the split deploy:
 
