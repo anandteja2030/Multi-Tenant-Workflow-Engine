@@ -946,8 +946,12 @@ not match the backend and checks that the Docker image builds.
 ├── docs/                     # detailed guides (see below)
 ├── load-tests/               # k6 stress suite and committed local reports
 ├── deploy/k8s/               # prepared Kubernetes manifests (not applied)
+├── .github/                  # CI workflow and pull request template
 ├── Dockerfile, docker-compose.yml
 ├── render.yaml               # Render Blueprint for a single-service deploy
+├── netlify.toml              # Netlify build and SPA redirect for a split deploy
+├── .nvmrc                    # pinned Node.js version
+├── CHANGELOG.md              # release notes
 └── package.json              # npm workspaces root (backend, frontend)
 ```
 
