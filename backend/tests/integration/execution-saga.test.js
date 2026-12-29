@@ -97,7 +97,7 @@ function snapshotFromDraft(draft) {
   };
 }
 
-describe('Week 2 execution engine and saga orchestration integration', () => {
+describe('Execution engine and saga orchestration integration', () => {
   let mongoServer;
   let models;
   let tenants;

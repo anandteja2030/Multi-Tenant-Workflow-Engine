@@ -134,7 +134,7 @@ function eventTypes(messages) {
   return messages.map((message) => message.type);
 }
 
-describe('Week 3 live WebSocket execution tracing', () => {
+describe('Live WebSocket execution tracing', () => {
   let mongoServer;
   let models;
   let tenants;

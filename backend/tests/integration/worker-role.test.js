@@ -146,7 +146,7 @@ async function stopChild(handle) {
   }
 }
 
-describe('Week 4 Task 3 process roles and worker group', () => {
+describe('Process roles and worker group', () => {
   let mongoServer;
   let models;
   let tenants;

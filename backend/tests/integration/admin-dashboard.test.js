@@ -64,7 +64,7 @@ function attempt(overrides = {}) {
   };
 }
 
-describe('Week 4 administrative dashboard analytics integration', () => {
+describe('Administrative dashboard analytics integration', () => {
   let mongoServer;
   let models;
   let tenants;

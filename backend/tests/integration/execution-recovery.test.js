@@ -78,7 +78,7 @@ function snapshotFromDraft(draft) {
   };
 }
 
-describe('Week 2 recovery hardening integration', () => {
+describe('Recovery hardening integration', () => {
   let mongoServer;
   let models;
   let tenants;

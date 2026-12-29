@@ -59,7 +59,7 @@ const validBranchingDraft = () => ({
   viewport: { x: 0, y: 0, zoom: 1 },
 });
 
-describe('Week 1 hardening integration', () => {
+describe('Hardening integration', () => {
   let mongoServer;
   let models;
   let tenants;
@@ -239,7 +239,7 @@ describe('Week 1 hardening integration', () => {
     });
   });
 
-  it('completes the Week 1 provision-to-isolation flow end to end', async () => {
+  it('completes the provision-to-isolation flow end to end', async () => {
     // 1. Provision two tenants and issue their API keys.
     const journeyTenant = await tenants.create({ name: 'Journey Tenant', slug: 'journey-tenant' });
     const otherTenant = await tenants.create({ name: 'Other Tenant', slug: 'other-tenant' });

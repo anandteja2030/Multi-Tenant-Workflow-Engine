@@ -66,7 +66,7 @@ function linearDraft(taskNodes, endNode = end()) {
   return { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
 }
 
-describe('Week 3 durable retries and dead-letter queue integration', () => {
+describe('Durable retries and dead-letter queue integration', () => {
   let mongoServer;
   let models;
   let tenants;
