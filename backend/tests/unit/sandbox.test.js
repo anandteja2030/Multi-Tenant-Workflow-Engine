@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createSandboxManager } from '../../src/modules/sandbox/sandbox.manager.js';
 
-describe('Week 3 isolated transformation sandbox', () => {
+describe('Isolated transformation sandbox', () => {
   it('runs a valid transformation and returns JSON-compatible output', async () => {
     const sandbox = createSandboxManager({ maxConcurrentWorkers: 2 });
     const result = await sandbox.execute({

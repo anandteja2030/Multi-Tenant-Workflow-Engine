@@ -75,7 +75,7 @@ function activeAnalytics() {
   };
 }
 
-describe('Week 4 admin dashboard state and formatting', () => {
+describe('Admin dashboard state and formatting', () => {
   it('moves through loading, context error, overview error, and ready states', () => {
     let state = createInitialDashboardState();
     assert.equal(getDashboardViewState(state), 'idle');

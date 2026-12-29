@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createTracePublisher, buildTraceEnvelope } from '../../src/modules/tracing/trace.publisher.js';
 import { createTraceTicketService } from '../../src/modules/tracing/trace.ticket.service.js';
 
-describe('Week 3 trace protocol helpers', () => {
+describe('Trace protocol helpers', () => {
   it('issues single-use tickets with expiry and tenant binding', () => {
     let currentTime = 1_000_000;
     const service = createTraceTicketService({ ttlMs: 5_000, now: () => currentTime });

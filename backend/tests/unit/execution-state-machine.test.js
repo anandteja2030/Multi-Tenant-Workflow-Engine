@@ -11,7 +11,7 @@ import { evaluateCondition, parseConditionExpression } from '../../src/modules/e
 import { createNodeExecutorRegistry } from '../../src/modules/execution/node-executor.registry.js';
 import { InvalidStateTransitionError } from '../../src/shared/errors/index.js';
 
-describe('Week 2 execution state machine and safe node configuration', () => {
+describe('Execution state machine and safe node configuration', () => {
   it('allows only legal execution state transitions', () => {
     const legal = [
       ['PENDING', 'RUNNING'],

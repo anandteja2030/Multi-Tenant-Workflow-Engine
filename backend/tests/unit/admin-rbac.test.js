@@ -25,7 +25,7 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-describe('Week 4 admin RBAC and analytics validation', () => {
+describe('Admin RBAC and analytics validation', () => {
   it('defines separate tenant-admin and platform-admin roles and permissions', () => {
     assert.deepEqual(ROLE_PERMISSIONS[ROLES.TENANT_USER], []);
     assert.deepEqual(ROLE_PERMISSIONS[ROLES.TENANT_ADMIN], [

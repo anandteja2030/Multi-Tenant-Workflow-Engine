@@ -26,7 +26,7 @@ function httpError(statusCode, code = 'HTTP_TASK_FAILED') {
   return error;
 }
 
-describe('Week 3 retry policy and failure classification', () => {
+describe('Retry policy and failure classification', () => {
   it('validates policy settings and enforces safe upper bounds', () => {
     const legacy = parseRetryPolicy(undefined, {
       legacyMaxRetries: 2,
