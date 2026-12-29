@@ -38,6 +38,10 @@ jobs:
       - name: Run backend syntax checks and frontend production build
         run: npm run check
 
+      # Fails when a route change was not exported to docs/openapi.json.
+      - name: Check that docs/openapi.json matches the backend
+        run: npm run openapi && git diff --exit-code -- docs/openapi.json
+
       # Validates that the production image builds on GitHub's Docker-enabled
       # runner. No image is pushed and no deployment is performed.
       - name: Validate production Docker build
