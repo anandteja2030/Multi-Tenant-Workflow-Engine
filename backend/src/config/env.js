@@ -52,7 +52,7 @@ const envSchema = z.object({
   WORKFLOW_MAX_NODES: z.coerce.number().int().min(1).max(500).default(100),
   WORKFLOW_MAX_EDGES: z.coerce.number().int().min(1).max(1000).default(250),
 
-  // Week 2 execution engine bounds. These are hard caps; individual HTTP tasks
+  // Execution engine bounds. These are hard caps; individual HTTP tasks
   // can request smaller values in their validated node configuration.
   EXECUTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),
   // Default true keeps the synchronous API behavior. Load tests can set false
@@ -86,7 +86,7 @@ const envSchema = z.object({
     .max(60_000)
     .default(5_000),
 
-  // Week 3 isolated transformation sandbox limits. These are hard caps
+  // Isolated transformation sandbox limits. These are hard caps
   // for the in-process Worker Thread execution environment. They are not a
   // security boundary against hostile code by themselves.
   SANDBOX_MAX_EXECUTION_TIME_MS: z.coerce
@@ -138,7 +138,7 @@ const envSchema = z.object({
     .max(30_000)
     .default(2_000),
 
-  // Week 3 live WebSocket execution tracing limits.
+  // Live WebSocket execution tracing limits.
   WS_TRACE_TICKET_TTL_MS: z.coerce
     .number()
     .int()
