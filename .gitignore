@@ -10,6 +10,9 @@ coverage/
 !.env.example
 !.env.*.example
 
+# Netlify local build folder
+.netlify/
+
 # Logs and local tooling
 *.log
 npm-debug.log*
