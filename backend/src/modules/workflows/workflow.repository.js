@@ -135,5 +135,150 @@ export function createWorkflowRepository(models) {
         );
       }, 'Workflow');
     },
+
+    /**
+     * Reserves the next immutable published version number for a workflow.
+     * latestVersion is updated separately after the version snapshot is saved.
+     */
+    async reserveNextVersion(context, id) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = assertValidObjectId(id, 'Workflow');
+
+      return runDatabaseOperation(
+        () =>
+          models.Workflow.findOneAndUpdate(
+            { _id: normalizedId, tenantId },
+            { $inc: { nextVersion: 1 } },
+            { returnDocument: 'after' },
+          )
+            .lean()
+            .exec(),
+        'Workflow',
+      );
+    },
+
+    async setLatestVersion(context, id, version) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = assertValidObjectId(id, 'Workflow');
+
+      if (!Number.isInteger(version) || version < 1) {
+        throw new ValidationError('Workflow version must be a positive integer.');
+      }
+
+      return runDatabaseOperation(
+        () =>
+          models.Workflow.findOneAndUpdate(
+            { _id: normalizedId, tenantId },
+            { $max: { latestVersion: version } },
+            { returnDocument: 'after' },
+          )
+            .lean()
+            .exec(),
+        'Workflow',
+      );
+    },
+
+    /**
+     * Updates publish-managed workflow fields. Only these internal fields are
+     * accepted; workflow metadata and draft content cannot be changed here.
+     */
+    async updatePublishSettings(context, id, settings) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = assertValidObjectId(id, 'Workflow');
+      const data = assertPlainObject(settings, 'Workflow publish settings');
+      assertTenantIdMatches(data, tenantId);
+
+      const allowedFields = [
+        'webhookTokenHash',
+        'webhookTokenCreatedAt',
+        'scheduleIntervalMs',
+        'nextRunAt',
+      ];
+      const updates = {};
+
+      for (const field of allowedFields) {
+        if (Object.prototype.hasOwnProperty.call(data, field)) {
+          updates[field] = data[field];
+        }
+      }
+
+      if (Object.keys(updates).length === 0) {
+        throw new ValidationError('No publish settings were provided.');
+      }
+
+      const updated = await runDatabaseOperation(
+        () =>
+          models.Workflow.findOneAndUpdate(
+            { _id: normalizedId, tenantId },
+            { $set: updates },
+            { returnDocument: 'after', runValidators: true },
+          )
+            .lean()
+            .exec(),
+        'Workflow',
+      );
+
+      if (updated && typeof updates.webhookTokenHash === 'string') {
+        await runDatabaseOperation(
+          () =>
+            models.WorkflowWebhook.findOneAndUpdate(
+              { tenantId, workflowId: normalizedId },
+              { $set: { tokenHash: updates.webhookTokenHash } },
+              { upsert: true, returnDocument: 'after' },
+            )
+              .lean()
+              .exec(),
+          'WorkflowWebhook',
+        );
+      }
+
+      return updated;
+    },
+
+    async deleteWebhooksForWorkflow(context, id) {
+      const tenantId = requireTenantContext(context);
+      const normalizedId = assertValidObjectId(id, 'Workflow');
+
+      return runDatabaseOperation(async () => {
+        const result = await models.WorkflowWebhook.deleteMany({
+          tenantId,
+          workflowId: normalizedId,
+        }).exec();
+        return result.deletedCount ?? 0;
+      }, 'WorkflowWebhook');
+    },
+
+    /**
+     * System lookup used only by webhook dispatch, after the caller hashes a
+     * random URL token. The lookup table is dedicated to token hashes; the
+     * returned workflow still must match both tenantId and the stored hash.
+     */
+    async findByWebhookTokenHashForDispatch(tokenHash) {
+      if (typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) {
+        return null;
+      }
+
+      const token = await runDatabaseOperation(
+        () => models.WorkflowWebhook.findOne({ tokenHash }).lean().exec(),
+        'WorkflowWebhook',
+      );
+
+      if (!token) {
+        return null;
+      }
+
+      return runDatabaseOperation(
+        () =>
+          models.Workflow.findOne({
+            _id: token.workflowId,
+            tenantId: token.tenantId,
+            webhookTokenHash: tokenHash,
+          })
+            .select('_id tenantId latestVersion')
+            .lean()
+            .exec(),
+        'Workflow',
+      );
+    },
   });
 }

@@ -80,6 +80,11 @@ export const startExecutionSchema = z
       .string()
       .trim()
       .regex(OBJECT_ID_PATTERN, 'A valid workflowId is required.'),
+    workflowVersion: z
+      .number({ error: 'workflowVersion must be a positive integer.' })
+      .int('workflowVersion must be a positive integer.')
+      .min(1, 'workflowVersion must be a positive integer.')
+      .optional(),
     idempotencyKey: z
       .string()
       .trim()

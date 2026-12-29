@@ -26,11 +26,11 @@ built React client, with one MongoDB Atlas M0 cluster. See
 [DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for exact manual steps. Live
 verification steps are documented there and must be run after deployment.
 
-Workflow publishing and immutable `workflowversions`, Week 2 Task 3 MongoDB
-Change Streams and event-triggered execution, a separate execution worker
-queue for new runs, and multi-API scaling are not implemented. Docker was not
-built locally and Kubernetes/HPA manifests were not applied; both remain
-unverified.
+Workflow publishing with immutable `workflowversions`, webhook and schedule
+triggers, workflow delete, and an API-key management page are implemented.
+Week 2 Task 3 MongoDB Change Streams, a separate execution worker queue for new
+runs, and multi-API scaling are not implemented. Docker was not built locally
+and Kubernetes/HPA manifests were not applied; both remain unverified.
 
 The approved architecture is in [docs/architecture.md](docs/architecture.md).
 The API specification is in [docs/openapi.json](docs/openapi.json) and is served
@@ -98,6 +98,10 @@ Week 1 delivers three working layers:
    runtime, process-role split (`all`, `api`, `worker`), bounded retry worker
    group with atomic MongoDB claims and leases, worker health/readiness, and
    prepared Kubernetes manifests (not deployed or verified).
+9. **Publishing, versions, triggers, and API keys:** immutable `workflowversions`
+   snapshots with publish validation, webhook trigger URLs with one-time tokens
+   and rotation, fixed-interval schedule triggers, workflow delete with version
+   cleanup, and an API-key management page at `/keys`.
 
 Implemented and planned work are listed in separate sections below. Week 2 Task
 3 (MongoDB Change Streams) is deliberately not implemented.
@@ -153,13 +157,15 @@ workflow_engine
 ├── executionevents     # tenant-owned state transition history
 ├── sagas               # tenant-owned Saga progress, forward steps, and compensation attempts
 ├── retrytasks          # tenant-owned durable retry records
-└── deadletterrecords   # tenant-owned dead-letter records
+├── deadletterrecords   # tenant-owned dead-letter records
+├── workflowversions    # tenant-owned immutable snapshots, one per publish
+└── workflowwebhooks    # webhook token hash lookup records (hash only, no raw token)
 ```
 
-`workflowversions` is still planned and is not implemented. Week 2 executions
-use an immutable graph snapshot of the current saved draft with
-`workflowVersion: "draft:<draftRevision>"` and a SHA-256 snapshot hash. No
-database is created per tenant.
+`workflowversions` stores one immutable snapshot per publish, and
+`workflowwebhooks` maps a hashed webhook token to its workflow. A run can target
+a published version (`workflowVersion: "v<n>"`) or the current saved draft
+(`workflowVersion: "draft:<draftRevision>"`). No database is created per tenant.
 
 ### Required indexes
 
@@ -170,6 +176,11 @@ database is created per tenant.
 | `apikeys` | `{ tenantId: 1, createdAt: -1 }` | Tenant-scoped key listing |
 | `workflows` | `{ tenantId: 1, slug: 1 }` | Unique inside one tenant |
 | `workflows` | `{ tenantId: 1, updatedAt: -1 }` | Tenant-scoped listing |
+| `workflows` | `{ tenantId: 1, nextRunAt: 1 }` | Due schedule lookup per tenant |
+| `workflowversions` | `{ tenantId: 1, workflowId: 1, version: 1 }` | Unique immutable version per workflow |
+| `workflowversions` | `{ tenantId: 1, workflowId: 1, createdAt: -1 }` | Version listing |
+| `workflowwebhooks` | `{ tokenHash: 1 }` | Unique global token lookup before tenant is known (like `apikeys.keyId`) |
+| `workflowwebhooks` | `{ tenantId: 1, workflowId: 1 }` | Unique webhook token record per workflow |
 | `workflowexecutions` | `{ tenantId: 1, executionId: 1 }` | Unique execution lookup inside one tenant |
 | `workflowexecutions` | `{ tenantId: 1, idempotencyKey: 1 }` | Partial unique index when `idempotencyKey` is a string |
 | `workflowexecutions` | `{ tenantId: 1, activeLock: 1 }` | Partial unique index when `activeLock` exists; one active execution per workflow |
@@ -400,7 +411,8 @@ The same draft-save rules run in the browser and on the server:
 editor also shows non-blocking structure readiness checks that match the
 architecture publish checks: exactly one Trigger, at least one End, reachability
 from the Trigger, valid incoming/outgoing counts, complete condition branches,
-and complete node settings. Publishing itself is not implemented yet.
+and complete node settings. Publish runs the same checks on the server and
+returns field-level details when a check fails.
 
 The server normalizes every draft to known fields before saving and rejects
 unknown fields. Cycle paths are highlighted on the canvas.
@@ -975,8 +987,9 @@ Recovery behavior:
   new execution with the same business operation.
 
 Execution is synchronous in Tasks 1 and 2: the start request waits for the
-workflow to finish. There are no background workers, scheduled jobs, or Change
-Streams yet. Safe cancellation is available for `PENDING` or `WAITING` records.
+workflow to finish. The retry and schedule pollers run inside the API or worker
+process; Change Streams are not used. Safe cancellation is available for
+`PENDING` or `WAITING` records.
 
 ## Express API quality and security
 
@@ -1393,16 +1406,19 @@ No secrets are needed. It uses no paid services.
 
 ## Current limitations
 
-- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, Week 4 Tasks 1 to 3, and final
-  deployment preparation are implemented. Week 2 Task 3 (MongoDB Change
-  Streams), event-triggered execution, distributed execution workers/queues
-  for new runs, scheduled jobs, and webhook ingestion are not implemented.
-  Final production deployment was **not performed** because this environment
-  has no Render or Atlas credentials; there is no live URL.
-- Workflow publishing, immutable `workflowversions`, a publish validation
-  endpoint, and deployment automation are not implemented yet. Execution uses
-  an immutable snapshot of the current saved draft and labels it
-  `draft:<draftRevision>`.
+- Week 2 Tasks 1 and 2, Week 3 Tasks 1 to 3, Week 4 Tasks 1 to 3, workflow
+  publishing with immutable `workflowversions`, webhook and schedule triggers,
+  workflow delete, the API-key management page, and deployment preparation are
+  implemented. Week 2 Task 3 (MongoDB Change Streams), distributed execution
+  workers/queues for new runs, and multi-API scaling are not implemented.
+  Production deployment was not verified in this workspace; see
+  [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
+- A run can target a published version (`workflowVersion`) or the current saved
+  draft (`draft:<draftRevision>`). Webhook tokens are shown once at first
+  publish and on rotation; only the hash is stored. Schedules are fixed
+  intervals only (`every 30s`, `every 5m`, `every 1h`; 10 seconds to 24 hours)
+  and fire at most once per slot. Webhook and schedule runs execute inside the
+  API or worker process; there is no external queue.
 - Execution is synchronous in one API process. Long tasks are bounded by
   `EXECUTION_TIMEOUT_MS`; there is no background continuation or worker pool.
 - Saga compensation is best-effort and is **not** a distributed database
@@ -1495,7 +1511,7 @@ No secrets are needed. It uses no paid services.
 | Period | Scope | Status |
 | --- | --- | --- |
 | Week 1 | Shared MongoDB foundation, tenant isolation, visual DAG editor, API-key authentication, rate limits, hardening sprint, tests, CI, docs | **Complete** |
-| Week 1 later tasks (planned) | Publishing, immutable `workflowversions`, publish validation endpoint, Render deployment preparation | Not started |
+| Week 1 later tasks | Publishing, immutable `workflowversions`, publish validation endpoint, workflow delete, webhook/schedule triggers, API-key UI, Render deployment preparation | **Complete** |
 | Week 2 Task 1 | Node.js state-machine execution engine, execution/node/history models, DAG runner, safe HTTP handler, execution APIs, idempotency, timeouts, restart recovery, tests | **Complete** |
 | Week 2 Task 2 | Saga model, forward step persistence, compensation registry, reverse-order compensation, partial compensation reporting, Saga inspection API, tests | **Complete** |
 | Week 2 Task 3 (planned) | MongoDB Change Streams | Not started; await review and approval |
@@ -1506,12 +1522,13 @@ No secrets are needed. It uses no paid services.
 | Week 4 Task 2 | k6-based concurrent workflow stress suite, runtime metrics, 14 profiles, local measurements, bottleneck analysis, performance report, docs | **Complete** |
 | Week 4 Task 3 | Docker multi-stage image, Compose stack, process roles, bounded retry worker group with atomic claims/leases, worker health/readiness, prepared Kubernetes manifests, deployment/scaling/cost docs | **Complete** |
 | Final phase | Pre-deployment audit, security fixes (SSRF egress, same-origin frontend default, production docs gating), production config/example, `render.yaml`, CI Docker build validation, failure/security/operations docs, final report, test/build verification | **Complete (deployment prepared; live deployment not performed — no credentials/live URL)** |
-| Week 4+ (planned) | Separate execution worker queue, Change Streams, scheduled/webhook triggers, multi-API scaling, and later features | Not started |
+| Week 4+ (planned) | Separate execution worker queue, Change Streams, multi-API scaling, and later features | Not started |
 
-**Stop point:** Weeks 1–4 and the final release preparation are complete.
-Week 2 Task 3 (MongoDB Change Streams), event-triggered execution, distributed
-execution workers for new runs, and live production deployment are not done.
-Deploying requires manual Render/Atlas actions described in
+**Stop point:** Weeks 1–4, workflow publishing and versions, webhook and schedule
+triggers, the API-key management page, and the final release preparation are
+complete. Week 2 Task 3 (MongoDB Change Streams), distributed execution workers
+for new runs, and multi-API scaling are not done. Deploying requires manual
+Render/Atlas actions described in
 [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). Preserve the approved
 architecture: no Redis, no paid services, no paid infrastructure, and no
 database per tenant.

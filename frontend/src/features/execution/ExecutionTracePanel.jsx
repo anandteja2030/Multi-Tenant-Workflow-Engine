@@ -92,7 +92,7 @@ export default function ExecutionTracePanel() {
     <section className="trace-panel" aria-labelledby="trace-panel-heading">
       <div className="trace-panel__heading">
         <div>
-          <p className="panel-kicker">Week 3 · live execution tracing</p>
+          <p className="panel-kicker">Live execution tracing</p>
           <h2 id="trace-panel-heading">Execution trace</h2>
         </div>
         <span

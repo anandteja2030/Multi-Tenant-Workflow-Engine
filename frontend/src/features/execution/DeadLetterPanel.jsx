@@ -106,7 +106,7 @@ export default function DeadLetterPanel() {
     <section className="dlq-panel" aria-labelledby="dlq-panel-heading">
       <div className="trace-panel__heading">
         <div>
-          <p className="panel-kicker">Week 3 · dead-letter queue</p>
+          <p className="panel-kicker">Dead-letter queue</p>
           <h2 id="dlq-panel-heading">Failed tasks</h2>
         </div>
         <button

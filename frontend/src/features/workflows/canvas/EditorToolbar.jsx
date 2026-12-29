@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   buildWorkflowExport,
   downloadWorkflowJson,
@@ -18,6 +18,14 @@ export default function EditorToolbar() {
   const isSaving = useWorkflowStore((state) => state.isSaving);
   const isLoading = useWorkflowStore((state) => state.isLoading);
   const isConflict = useWorkflowStore((state) => state.isConflict);
+  const latestVersion = useWorkflowStore((state) => state.latestVersion);
+  const hasWebhookToken = useWorkflowStore((state) => state.hasWebhookToken);
+  const isPublishing = useWorkflowStore((state) => state.isPublishing);
+  const isDeleting = useWorkflowStore((state) => state.isDeleting);
+  const isWebhookTrigger = useWorkflowStore(
+    (state) =>
+      state.nodes.find((node) => node.type === 'trigger')?.data?.triggerType === 'webhook',
+  );
   const message = useWorkflowStore((state) => state.message);
   const canUndo = useWorkflowStore((state) => state.past.length > 0);
   const canRedo = useWorkflowStore((state) => state.future.length > 0);
@@ -36,10 +44,14 @@ export default function EditorToolbar() {
   const autoLayout = useWorkflowStore((state) => state.autoLayout);
   const importDraft = useWorkflowStore((state) => state.importDraft);
   const reloadWorkflow = useWorkflowStore((state) => state.reloadWorkflow);
+  const publishWorkflow = useWorkflowStore((state) => state.publishWorkflow);
+  const rotateWebhookToken = useWorkflowStore((state) => state.rotateWebhookToken);
+  const deleteWorkflow = useWorkflowStore((state) => state.deleteWorkflow);
   const setMessage = useWorkflowStore((state) => state.setMessage);
   const dismissMessage = useWorkflowStore((state) => state.dismissMessage);
 
   const isNewDraft = !workflowId;
+  const navigate = useNavigate();
 
   const handleDeleteSelected = () => {
     if (!hasSelection) return;
@@ -114,6 +126,33 @@ export default function EditorToolbar() {
     }
   };
 
+  const handlePublish = async () => {
+    await publishWorkflow();
+  };
+
+  const handleRotateWebhook = async () => {
+    if (
+      !window.confirm(
+        'Create a new webhook token? The old webhook URL stops working immediately.',
+      )
+    ) {
+      return;
+    }
+    await rotateWebhookToken();
+  };
+
+  const handleDeleteWorkflow = async () => {
+    if (
+      !window.confirm(
+        `Delete workflow "${name}"? Its saved versions are removed too. Run history stays. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const deleted = await deleteWorkflow();
+    if (deleted) navigate('/workflows/editor');
+  };
+
   return (
     <header className="editor-toolbar">
       <div className="editor-toolbar__row">
@@ -129,6 +168,10 @@ export default function EditorToolbar() {
             </span>
             <span>Workflow Engine</span>
           </Link>
+          <nav className="editor-toolbar__nav" aria-label="Application pages">
+            <Link to="/admin">Dashboard</Link>
+            <Link to="/keys">API keys</Link>
+          </nav>
 
           {isNewDraft ? (
             <div className="editor-toolbar__meta-editor">
@@ -165,7 +208,11 @@ export default function EditorToolbar() {
             className={`editor-toolbar__status${isDirty ? ' editor-toolbar__status--dirty' : ''}`}
             aria-live="polite"
           >
-            {workflowId ? `Draft · revision ${draftRevision}` : 'New draft'}
+            {workflowId
+              ? `Draft · revision ${draftRevision}${
+                  latestVersion ? ` · Published v${latestVersion}` : ''
+                }`
+              : 'New draft'}
             {isDirty ? ' · Unsaved changes' : ' · Saved'}
           </span>
           {isConflict ? (
@@ -189,6 +236,25 @@ export default function EditorToolbar() {
           >
             {isSaving ? 'Saving…' : 'Save Draft'}
           </button>
+          <button
+            type="button"
+            className="button button--primary"
+            onClick={handlePublish}
+            disabled={!workflowId || isSaving || isPublishing || isLoading || isDirty}
+            title={isDirty ? 'Save the draft before publishing' : 'Publish the saved draft as a new version'}
+          >
+            {isPublishing ? 'Publishing…' : 'Publish'}
+          </button>
+          {workflowId ? (
+            <button
+              type="button"
+              className="button button--danger-ghost button--small"
+              onClick={handleDeleteWorkflow}
+              disabled={isDeleting || isLoading}
+            >
+              {isDeleting ? 'Deleting…' : 'Delete workflow'}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -246,6 +312,17 @@ export default function EditorToolbar() {
           >
             Import JSON
           </button>
+          {workflowId && isWebhookTrigger ? (
+            <button
+              type="button"
+              className="button button--secondary button--small"
+              onClick={handleRotateWebhook}
+              disabled={isLoading}
+              title="Create a new webhook URL. The old URL stops working."
+            >
+              {hasWebhookToken ? 'New webhook token' : 'Webhook token'}
+            </button>
+          ) : null}
           <input
             ref={fileInputRef}
             type="file"

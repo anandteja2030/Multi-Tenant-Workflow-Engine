@@ -67,8 +67,7 @@ function QuotaSection({ state, data }) {
             <h2 id="quota-heading">Tenant quota and usage</h2>
           </div>
           <p className="admin-note">
-            Quotas are shown for monitoring and are not enforced in Week 4 Task 1. Daily counters use
-            UTC.
+            Quotas are shown for monitoring only in this version. Daily counters use UTC.
           </p>
         </div>
         <div className="quota-card">
@@ -841,6 +840,7 @@ export default function AdminDashboardPage() {
             <Link to="/">Home</Link>
             <Link to="/workflows/editor">Workflow editor</Link>
             <Link to="/admin" aria-current="page">Admin dashboard</Link>
+            <Link to="/keys">API keys</Link>
           </nav>
         </div>
 
@@ -889,7 +889,7 @@ export default function AdminDashboardPage() {
 
       <main className="admin-main">
         <section className="admin-hero" aria-labelledby="admin-title">
-          <p className="eyebrow">Week 4 · Administration and analytics</p>
+          <p className="eyebrow">Administration and analytics</p>
           <h1 id="admin-title">Quotas, failures, and execution latency.</h1>
           <p className="admin-hero__copy">
             Every metric comes from tenant-scoped MongoDB analytics over real workflow, execution,
@@ -1021,7 +1021,7 @@ export default function AdminDashboardPage() {
         ) : null}
 
         <footer className="admin-footer">
-          <span>Workflow Engine · Week 4 Task 1 · Administrative analytics</span>
+          <span>Workflow Engine · v0.1.0 · Administrative analytics</span>
           <span>Aggregations are tenant-scoped unless a verified platform administrator requests platform metrics.</span>
         </footer>
       </main>

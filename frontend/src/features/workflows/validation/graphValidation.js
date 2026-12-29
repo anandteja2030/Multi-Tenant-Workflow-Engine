@@ -15,6 +15,31 @@ export const CONDITION_HANDLES = Object.freeze(['true', 'false']);
 
 export const TRIGGER_EVENTS = Object.freeze(['manual', 'webhook', 'schedule']);
 
+const SCHEDULE_CONFIG_PATTERN = /^every\s+(\d{1,4})\s*(s|m|h)$/i;
+const SCHEDULE_UNIT_MS = Object.freeze({ s: 1_000, m: 60_000, h: 3_600_000 });
+const MIN_SCHEDULE_INTERVAL_MS = 10_000;
+const MAX_SCHEDULE_INTERVAL_MS = 86_400_000;
+
+export const SCHEDULE_CONFIG_MESSAGE =
+  "Schedule configuration must look like 'every 30s', 'every 5m', or 'every 1h', with an interval from 10 seconds to 24 hours.";
+
+// Mirrors the API schedule parser so the editor reports the same rule.
+export function parseScheduleConfig(config) {
+  const match = typeof config === 'string' ? SCHEDULE_CONFIG_PATTERN.exec(config.trim()) : null;
+  if (!match) return { valid: false, intervalMs: null };
+  const amount = Number(match[1]);
+  const intervalMs = amount * SCHEDULE_UNIT_MS[match[2].toLowerCase()];
+  if (
+    !Number.isInteger(amount) ||
+    amount < 1 ||
+    intervalMs < MIN_SCHEDULE_INTERVAL_MS ||
+    intervalMs > MAX_SCHEDULE_INTERVAL_MS
+  ) {
+    return { valid: false, intervalMs: null };
+  }
+  return { valid: true, intervalMs };
+}
+
 export const TASK_ACTIONS = Object.freeze([
   'http_request',
   'send_email',
@@ -122,6 +147,12 @@ export function validateNodeData(type, data) {
         });
       }
       checkOptionalConfig();
+      if (
+        safeData.triggerType === 'schedule' &&
+        !parseScheduleConfig(typeof safeData.config === 'string' ? safeData.config : '').valid
+      ) {
+        errors.push({ field: 'config', message: SCHEDULE_CONFIG_MESSAGE });
+      }
       break;
 
     case 'task':

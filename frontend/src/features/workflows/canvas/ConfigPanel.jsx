@@ -163,12 +163,19 @@ export default function ConfigPanel() {
               label="Configuration"
               htmlFor="node-config"
               error={errorFor('config')}
-              hint="Optional plain-text settings. No user code."
+              hint={
+                data.triggerType === 'schedule'
+                  ? "Fixed interval only: 'every 30s', 'every 5m', or 'every 1h'. From 10 seconds to 24 hours."
+                  : data.triggerType === 'webhook'
+                    ? 'Optional. Publish the workflow to get a webhook URL and token.'
+                    : 'Optional plain-text settings. No user code.'
+              }
             >
               <textarea
                 id="node-config"
                 rows={3}
                 value={data.config ?? ''}
+                placeholder={data.triggerType === 'schedule' ? 'every 5m' : ''}
                 maxLength={GRAPH_LIMITS.maxConfigLength}
                 onChange={(event) => updateNodeData(selectedNode.id, { config: event.target.value })}
               />

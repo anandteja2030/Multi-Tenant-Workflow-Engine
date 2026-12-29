@@ -15,6 +15,7 @@ import { createExecutionServiceForModels } from './modules/execution/execution.s
 import { attachExecutionTraceGateway } from './modules/tracing/trace.gateway.js';
 import { createTracePublisher } from './modules/tracing/trace.publisher.js';
 import { createRetryScheduler } from './modules/reliability/retry.scheduler.js';
+import { createScheduleScheduler } from './modules/workflows/schedule.scheduler.js';
 
 const SERVICE_ROLE = env.PROCESS_ROLE;
 const IS_API_ROLE = SERVICE_ROLE === 'all' || SERVICE_ROLE === 'api';
@@ -38,6 +39,7 @@ let app = null;
 let server = null;
 let traceGateway = null;
 let retryScheduler = null;
+let scheduleScheduler = null;
 let runtimeMetrics = null;
 let workerHealthServer = null;
 let shuttingDown = false;
@@ -215,6 +217,13 @@ async function start() {
         config: createRetrySchedulerConfig(),
       });
       retryScheduler.start();
+      scheduleScheduler = createScheduleScheduler({
+        models: getDatabase().models,
+        getExecutionService: app.locals.getExecutionService,
+        logger,
+        config: { pollIntervalMs: env.SCHEDULE_SCHEDULER_POLL_INTERVAL_MS },
+      });
+      scheduleScheduler.start();
     }
 
     logger.info(
@@ -227,6 +236,8 @@ async function start() {
         retrySchedulerEnabled: SERVICE_ROLE === 'all',
         retryConcurrency: SERVICE_ROLE === 'all' ? retryScheduler.settings.concurrency : null,
         retryPollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
+        scheduleSchedulerEnabled: SERVICE_ROLE === 'all',
+        schedulePollIntervalMs: env.SCHEDULE_SCHEDULER_POLL_INTERVAL_MS,
       },
       'API server is listening',
     );
@@ -257,6 +268,13 @@ async function start() {
   });
   await startWorkerHealthServer();
   retryScheduler.start();
+  scheduleScheduler = createScheduleScheduler({
+    models: getDatabase().models,
+    getExecutionService,
+    logger,
+    config: { pollIntervalMs: env.SCHEDULE_SCHEDULER_POLL_INTERVAL_MS },
+  });
+  scheduleScheduler.start();
 
   logger.info(
     {
@@ -267,6 +285,7 @@ async function start() {
       retryConcurrency: retryScheduler.settings.concurrency,
       retryPollIntervalMs: env.RETRY_SCHEDULER_POLL_INTERVAL_MS,
       retryBatchSize: env.RETRY_SCHEDULER_BATCH_SIZE,
+      schedulePollIntervalMs: env.SCHEDULE_SCHEDULER_POLL_INTERVAL_MS,
       healthHost: env.WORKER_HEALTH_HOST,
       healthPort: env.WORKER_HEALTH_PORT,
     },
@@ -297,6 +316,10 @@ async function shutdown(signal) {
   forceTimer.unref?.();
 
   try {
+    if (scheduleScheduler) {
+      await scheduleScheduler.stop();
+      scheduleScheduler = null;
+    }
     if (retryScheduler) {
       await retryScheduler.stop();
       retryScheduler = null;

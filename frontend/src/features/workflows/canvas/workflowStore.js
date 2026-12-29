@@ -65,6 +65,10 @@ function initialState() {
     name: 'Untitled workflow',
     slug: '',
     draftRevision: null,
+    latestVersion: null,
+    hasWebhookToken: false,
+    isPublishing: false,
+    isDeleting: false,
     nodes: [],
     edges: [],
     viewport: null,
@@ -78,6 +82,8 @@ function initialState() {
     message: null,
     isSaving: false,
     isLoading: false,
+    isPublishing: false,
+    isDeleting: false,
     isDirty: false,
     isConflict: false,
     past: [],
@@ -143,6 +149,8 @@ export const useWorkflowStore = create((set, get) => {
         name: workflow.name ?? 'Untitled workflow',
         slug: workflow.slug ?? '',
         draftRevision: workflow.draftRevision ?? 0,
+        latestVersion: workflow.latestVersion ?? null,
+        hasWebhookToken: Boolean(workflow.hasWebhookToken),
         nodes: hydrateNodes(workflow?.draft?.nodes),
         edges: hydrateEdges(workflow?.draft?.edges),
         viewport: workflow?.draft?.viewport ?? null,
@@ -684,6 +692,8 @@ export const useWorkflowStore = create((set, get) => {
             name: workflow.name,
             slug: workflow.slug,
             draftRevision: workflow.draftRevision,
+            latestVersion: workflow.latestVersion ?? null,
+            hasWebhookToken: Boolean(workflow.hasWebhookToken),
             isDirty: false,
             isSaving: false,
             isConflict: false,
@@ -698,6 +708,8 @@ export const useWorkflowStore = create((set, get) => {
 
           set({
             draftRevision: workflow.draftRevision,
+            latestVersion: workflow.latestVersion ?? current.latestVersion,
+            hasWebhookToken: workflow.hasWebhookToken ?? current.hasWebhookToken,
             isDirty: false,
             isSaving: false,
             isConflict: false,
@@ -717,6 +729,115 @@ export const useWorkflowStore = create((set, get) => {
               ? 'Draft conflict: another save changed this workflow. Reload the latest draft before saving again. Your local changes were not overwritten on the server.'
               : `Could not save draft: ${getApiErrorMessage(error)}`,
           },
+        });
+        return false;
+      }
+    },
+
+    async publishWorkflow() {
+      const current = get();
+
+      if (!current.workflowId) {
+        set({ message: { type: 'error', text: 'Save the draft before publishing.' } });
+        return null;
+      }
+      if (current.isPublishing) return null;
+      if (current.isDirty) {
+        set({ message: { type: 'error', text: 'Save the draft before publishing.' } });
+        return null;
+      }
+
+      const validation = get().validate();
+      if (!validation.valid) {
+        set({
+          message: {
+            type: 'error',
+            text: `Fix ${validation.issues.length} validation issue${
+              validation.issues.length === 1 ? '' : 's'
+            } before publishing.`,
+          },
+        });
+        return null;
+      }
+
+      set({ isPublishing: true, message: null });
+
+      try {
+        const response = await workflowApi.publishWorkflow(current.workflowId);
+        const { version, workflow, webhook } = response.data;
+        let webhookText = '';
+
+        if (webhook?.token) {
+          const origin =
+            typeof window !== 'undefined' && window.location?.origin
+              ? window.location.origin
+              : '';
+          webhookText = ` Webhook URL: ${origin}${webhook.path} (copy it now; it is shown once).`;
+        }
+
+        set({
+          isPublishing: false,
+          latestVersion: workflow?.latestVersion ?? version.version,
+          hasWebhookToken: Boolean(workflow?.hasWebhookToken ?? webhook?.token ?? current.hasWebhookToken),
+          message: { type: 'success', text: `Published version ${version.version}.${webhookText}` },
+        });
+        return response.data;
+      } catch (error) {
+        set({
+          isPublishing: false,
+          message: { type: 'error', text: `Could not publish: ${getApiErrorMessage(error)}` },
+        });
+        return null;
+      }
+    },
+
+    async rotateWebhookToken() {
+      const current = get();
+
+      if (!current.workflowId) {
+        set({ message: { type: 'error', text: 'Save the draft before creating a webhook token.' } });
+        return null;
+      }
+
+      set({ message: null });
+
+      try {
+        const response = await workflowApi.rotateWebhookToken(current.workflowId);
+        const { workflow, webhook } = response.data;
+        const origin =
+          typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+        set({
+          hasWebhookToken: true,
+          latestVersion: workflow?.latestVersion ?? current.latestVersion,
+          message: {
+            type: 'success',
+            text: `New webhook token created. Webhook URL: ${origin}${webhook.path} (copy it now; it is shown once).`,
+          },
+        });
+        return response.data;
+      } catch (error) {
+        set({
+          message: { type: 'error', text: `Could not rotate webhook token: ${getApiErrorMessage(error)}` },
+        });
+        return null;
+      }
+    },
+
+    async deleteWorkflow() {
+      const current = get();
+
+      if (!current.workflowId || current.isDeleting) return false;
+
+      set({ isDeleting: true, message: null });
+
+      try {
+        await workflowApi.deleteWorkflow(current.workflowId);
+        set({ ...initialState(), message: { type: 'success', text: 'Workflow deleted.' } });
+        return true;
+      } catch (error) {
+        set({
+          isDeleting: false,
+          message: { type: 'error', text: `Could not delete workflow: ${getApiErrorMessage(error)}` },
         });
         return false;
       }

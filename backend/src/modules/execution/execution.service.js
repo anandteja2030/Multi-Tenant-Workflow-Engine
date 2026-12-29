@@ -24,6 +24,7 @@ import { createNodeExecutorRegistry } from './node-executor.registry.js';
 import { createSagaRepository } from './saga.repository.js';
 import { createSagaService, getRequiredCompensationSteps } from './saga.service.js';
 import { createWorkflowRepository } from '../workflows/workflow.repository.js';
+import { createWorkflowVersionRepository } from '../workflows/workflow-version.repository.js';
 import { getConfiguredGraphLimits } from '../workflows/workflow.service.js';
 import { validateDraftGraph, validateWorkflowStructure } from '../workflows/graph-validation.js';
 import { createTenantRepository } from '../tenants/tenant.repository.js';
@@ -138,6 +139,7 @@ export function createExecutionService({
   executionEventRepository,
   sagaRepository,
   workflowRepository,
+  workflowVersionRepository = null,
   tenantRepository,
   retryRepository,
   deadLetterRepository,
@@ -552,9 +554,43 @@ export function createExecutionService({
         throw new NotFoundError('Workflow not found.');
       }
 
-      const normalizedResult = validateDraftGraph(workflow.draft, limits);
+      const usingPublishedVersion = data.workflowVersion !== undefined;
+      let draftSource;
+      let workflowRevision;
+      let workflowVersionLabel;
+
+      if (usingPublishedVersion) {
+        if (!workflowVersionRepository) {
+          throw new ValidationError('Published workflow versions are not available.');
+        }
+
+        const published = await workflowVersionRepository.findByVersion(
+          context,
+          workflow._id,
+          data.workflowVersion,
+        );
+
+        if (!published) {
+          throw new NotFoundError('Workflow version not found.');
+        }
+
+        draftSource = published.draft;
+        workflowRevision = published.draftRevision;
+        workflowVersionLabel = `v${published.version}`;
+      } else {
+        draftSource = workflow.draft;
+        workflowRevision = workflow.draftRevision;
+        workflowVersionLabel = `draft:${workflow.draftRevision}`;
+      }
+
+      const normalizedResult = validateDraftGraph(draftSource, limits);
       if (!normalizedResult.valid) {
-        throw new ValidationError('Workflow draft validation failed.', normalizedResult.issues);
+        throw new ValidationError(
+          usingPublishedVersion
+            ? 'Workflow version validation failed.'
+            : 'Workflow draft validation failed.',
+          normalizedResult.issues,
+        );
       }
 
       const normalized = normalizedResult.normalized;
@@ -614,8 +650,8 @@ export function createExecutionService({
         execution = await executionRepository.create(context, {
           executionId,
           workflowId: workflow._id,
-          workflowRevision: workflow.draftRevision,
-          workflowVersion: `draft:${workflow.draftRevision}`,
+          workflowRevision,
+          workflowVersion: workflowVersionLabel,
           workflowSnapshotHash,
           workflowSnapshot: snapshot,
           status: 'PENDING',
@@ -949,15 +985,16 @@ export function createExecutionService({
       if (!tenant || tenant.status !== 'active') {
         throw new UnauthorizedError('Authentication failed.');
       }
+      // A deleted workflow must not block replay: the original execution kept
+      // its immutable snapshot. When the workflow still exists, its saved draft
+      // must also still be valid.
       const workflow = await workflowRepository.findById(context, original.workflowId);
-      if (!workflow) {
-        throw new NotFoundError('Workflow not found.');
-      }
-
-      const workflowValidation = validateDraftGraph(workflow.draft, limits);
+      const workflowIdForReplay = workflow?._id ?? original.workflowId;
+      const replayDraftSource = workflow ? workflow.draft : original.workflowSnapshot;
+      const workflowValidation = validateDraftGraph(replayDraftSource, limits);
       if (!workflowValidation.valid) {
         throw new ValidationError(
-          'Workflow draft validation failed.',
+          workflow ? 'Workflow draft validation failed.' : 'Workflow snapshot validation failed.',
           workflowValidation.issues,
         );
       }
@@ -988,7 +1025,7 @@ export function createExecutionService({
 
       const idempotencyKey = `dlq:${record.dlqId}`;
       const idempotencyHash = sha256({
-        workflowId: String(workflow._id),
+        workflowId: String(workflowIdForReplay),
         input: original.input ?? null,
       });
       const existing = await replayIdempotent(context, idempotencyKey, idempotencyHash);
@@ -1024,7 +1061,7 @@ export function createExecutionService({
         try {
           execution = await executionRepository.create(context, {
             executionId,
-            workflowId: workflow._id,
+            workflowId: workflowIdForReplay,
             workflowRevision: original.workflowRevision,
             workflowVersion: original.workflowVersion,
             workflowSnapshotHash: original.workflowSnapshotHash,
@@ -1054,12 +1091,12 @@ export function createExecutionService({
         try {
           await nodeExecutionRepository.initializeForExecution(context, {
             executionId,
-            workflowId: workflow._id,
+            workflowId: workflowIdForReplay,
             nodes: original.workflowSnapshot.nodes,
           });
           await sagaService.createSaga(context, {
             executionId,
-            workflowId: workflow._id,
+            workflowId: workflowIdForReplay,
             startedAt: now(),
           });
         } catch (error) {
@@ -1233,6 +1270,8 @@ export function createExecutionServiceForModels(models, options = {}) {
     executionEventRepository: createExecutionEventRepository(models),
     sagaRepository: createSagaRepository(models),
     workflowRepository: options.workflowRepository ?? createWorkflowRepository(models),
+    workflowVersionRepository:
+      options.workflowVersionRepository ?? createWorkflowVersionRepository(models),
     tenantRepository: options.tenantRepository ?? createTenantRepository(models),
     retryRepository: createRetryRepository(models),
     deadLetterRepository: createDeadLetterRepository(models),

@@ -7,6 +7,8 @@ import {
 import { createApiKeyModel } from '../modules/identity/api-key.model.js';
 import { createTenantModel } from '../modules/tenants/tenant.model.js';
 import { createWorkflowModel } from '../modules/workflows/workflow.model.js';
+import { createWorkflowVersionModel } from '../modules/workflows/workflow-version.model.js';
+import { createWorkflowWebhookModel } from '../modules/workflows/workflow-webhook.model.js';
 import {
   createDeadLetterRecordModel,
   createRetryTaskModel,
@@ -23,5 +25,7 @@ export function createModels(connection) {
     Tenant: createTenantModel(connection),
     Workflow: createWorkflowModel(connection),
     WorkflowExecution: createWorkflowExecutionModel(connection),
+    WorkflowVersion: createWorkflowVersionModel(connection),
+    WorkflowWebhook: createWorkflowWebhookModel(connection),
   });
 }

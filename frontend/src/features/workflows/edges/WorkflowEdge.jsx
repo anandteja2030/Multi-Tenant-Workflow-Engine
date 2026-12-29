@@ -1,9 +1,9 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath } from '@xyflow/react';
 
 const BRANCH_COLORS = Object.freeze({
-  true: '#1a7f4b',
-  false: '#c0392b',
-  default: '#5b6b64',
+  true: '#059669',
+  false: '#dc2626',
+  default: '#64748b',
 });
 
 export default function WorkflowEdge({

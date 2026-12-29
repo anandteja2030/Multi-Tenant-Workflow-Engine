@@ -37,6 +37,19 @@ export const saveDraftSchema = z
   })
   .strict();
 
+export const publishWorkflowSchema = z
+  .object({
+    note: z.string().trim().max(200, 'note must be at most 200 characters.').optional(),
+  })
+  .strict();
+
+export const listWorkflowVersionsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    skip: z.coerce.number().int().min(0).optional(),
+  })
+  .strict();
+
 export const listWorkflowsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).optional(),

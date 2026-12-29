@@ -25,6 +25,8 @@ import { createWorkflowController } from './modules/workflows/workflow.controlle
 import { createWorkflowRepository } from './modules/workflows/workflow.repository.js';
 import { createWorkflowRouter } from './modules/workflows/workflow.routes.js';
 import { createWorkflowService } from './modules/workflows/workflow.service.js';
+import { createWorkflowVersionRepository } from './modules/workflows/workflow-version.repository.js';
+import { createWorkflowWebhookController } from './modules/workflows/workflow-webhook.controller.js';
 import { createTracePublisher } from './modules/tracing/trace.publisher.js';
 import { createTraceTicketService } from './modules/tracing/trace.ticket.service.js';
 import { createDeadLetterController } from './modules/reliability/dead-letter.controller.js';
@@ -41,6 +43,12 @@ import { AppError } from './shared/errors/index.js';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const frontendDistPath = resolve(currentDir, '../../frontend/dist');
+
+// Webhook secrets are part of the URL path. Never write them to logs.
+function sanitizeLogPath(path) {
+  if (typeof path !== 'string') return '';
+  return path.replace(/^\/api\/v1\/webhooks\/[^/]+/, '/api/v1/webhooks/[redacted]');
+}
 
 export function createApp({
   apiKeyConfig,
@@ -71,7 +79,7 @@ export function createApp({
           tenantId: request.auth?.tenantId,
           keyId: request.auth?.keyId,
           method: request.method,
-          path: logPath,
+          path: sanitizeLogPath(logPath),
           status: response.statusCode,
           durationMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
         },
@@ -145,12 +153,14 @@ export function createApp({
   const authentication = createAuthenticationMiddleware({ getApiKeyService: getIdentityService });
   const protectedMiddleware = [authentication, enforceVerifiedTenantContext, rateLimiters.tenant];
 
-  const workflowController = createWorkflowController({
-    getService: () =>
-      createWorkflowService({
-        repository: createWorkflowRepository(getDatabase().models),
-      }),
-  });
+  const getWorkflowService = () => {
+    const { models } = getDatabase();
+    return createWorkflowService({
+      repository: createWorkflowRepository(models),
+      versionRepository: createWorkflowVersionRepository(models),
+    });
+  };
+  const workflowController = createWorkflowController({ getService: getWorkflowService });
 
   app.use(
     '/api/v1/workflows',
@@ -224,6 +234,14 @@ export function createApp({
     createAdminRouter({ controller: adminController }),
   );
 
+  // Public webhook entry point. It sits behind the IP rate limit but uses the
+  // random webhook token in the URL instead of an API key.
+  const workflowWebhookController = createWorkflowWebhookController({
+    getWorkflowService,
+    getExecutionService,
+  });
+  app.post('/api/v1/webhooks/:token', workflowWebhookController.dispatch);
+
   app.locals.tracePublisher = tracePublisher;
   app.locals.traceTicketService = traceTicketService;
   app.locals.getExecutionService = getExecutionService;
@@ -272,7 +290,7 @@ export function createApp({
           tenantId: request.auth?.tenantId,
           keyId: request.auth?.keyId,
           method: request.method,
-          path: (request.originalUrl ?? request.path ?? '').split('?')[0],
+          path: sanitizeLogPath((request.originalUrl ?? request.path ?? '').split('?')[0]),
           status,
           errorName: error?.name,
           errorMessage: redactSensitiveText(error?.message),

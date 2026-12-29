@@ -23,4 +23,32 @@ export const workflowApi = {
     });
     return response.data;
   },
+
+  async publishWorkflow(workflowId, note) {
+    const response = await apiClient.post(
+      `/workflows/${workflowId}/publish`,
+      note ? { note } : {},
+    );
+    return response.data;
+  },
+
+  async listVersions(workflowId, params = {}) {
+    const response = await apiClient.get(`/workflows/${workflowId}/versions`, { params });
+    return response.data;
+  },
+
+  async getVersion(workflowId, version) {
+    const response = await apiClient.get(`/workflows/${workflowId}/versions/${version}`);
+    return response.data;
+  },
+
+  async rotateWebhookToken(workflowId) {
+    const response = await apiClient.post(`/workflows/${workflowId}/webhook-token/rotate`);
+    return response.data;
+  },
+
+  async deleteWorkflow(workflowId) {
+    const response = await apiClient.delete(`/workflows/${workflowId}`);
+    return response.data;
+  },
 };

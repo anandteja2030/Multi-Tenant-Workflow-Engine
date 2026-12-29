@@ -23,13 +23,13 @@ const DEFAULT_EDGE_OPTIONS = {
 function minimapNodeColor(node) {
   switch (node.type) {
     case 'trigger':
-      return '#123d2f';
+      return '#4f46e5';
     case 'task':
-      return '#3f6b8f';
+      return '#0891b2';
     case 'condition':
-      return '#9a6b1f';
+      return '#d97706';
     case 'end':
-      return '#5b6b64';
+      return '#059669';
     default:
       return '#94a3b8';
   }
@@ -166,7 +166,7 @@ export default function WorkflowCanvas() {
         deleteKeyCode={null}
         connectionLineStyle={{ stroke: '#123d2f', strokeWidth: 2 }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#b8c1ba" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#c3ccdf" />
         <Controls showInteractive={false} />
         <MiniMap pannable zoomable nodeColor={minimapNodeColor} />
         <Panel position="top-left" className="wf-canvas-hint">

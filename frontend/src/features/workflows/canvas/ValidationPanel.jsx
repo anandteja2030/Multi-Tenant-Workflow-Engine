@@ -89,8 +89,8 @@ export default function ValidationPanel() {
           <p className="panel-kicker">Workflow structure</p>
           {structureIssues.length === 0 ? (
             <p className="validation-structure__ok">
-              Entry, branch, and end-node structure checks passed. Publishing is not implemented
-              in Week 1, so drafts remain editable.
+              Entry, branch, and end-node structure checks passed. You can publish this draft as
+              a version.
             </p>
           ) : (
             <>

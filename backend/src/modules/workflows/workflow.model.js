@@ -116,6 +116,25 @@ const workflowSchema = new Schema(
         message: 'latestVersion must be null or a positive integer.',
       },
     },
+    // Hash of the current webhook URL token. The raw token is shown only once
+    // when it is created or rotated.
+    webhookTokenHash: {
+      type: String,
+      default: null,
+      match: [/^[a-f0-9]{64}$/, 'webhookTokenHash must be a sha256 hex digest.'],
+    },
+    webhookTokenCreatedAt: { type: Date, default: null },
+    // Fixed-interval schedule for the latest published schedule-triggered
+    // version. nextRunAt is advanced atomically by the schedule runner.
+    scheduleIntervalMs: {
+      type: Number,
+      default: null,
+      validate: {
+        validator: (value) => value === null || (Number.isInteger(value) && value >= 1000),
+        message: 'scheduleIntervalMs must be null or a positive integer.',
+      },
+    },
+    nextRunAt: { type: Date, default: null },
   },
   {
     collection: 'workflows',
@@ -130,6 +149,9 @@ workflowSchema.index(
 );
 workflowSchema.index({ tenantId: 1, updatedAt: -1 }, { name: 'workflows_tenant_updated_at' });
 workflowSchema.index({ tenantId: 1, createdAt: -1 }, { name: 'workflows_tenant_created_at' });
+// Every workflow index starts with tenantId so tenant-scoped reads stay
+// isolated. Webhook token lookup lives in the separate WorkflowWebhook model.
+workflowSchema.index({ tenantId: 1, nextRunAt: 1 }, { name: 'workflows_tenant_next_run' });
 
 export function createWorkflowModel(connection) {
   return connection.model(WORKFLOW_MODEL_NAME, workflowSchema);

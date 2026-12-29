@@ -78,6 +78,14 @@ const envSchema = z.object({
     .default(1_000),
   RETRY_SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
 
+  // Bounded MongoDB-backed runner for published schedule triggers.
+  SCHEDULE_SCHEDULER_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(60_000)
+    .default(5_000),
+
   // Week 3 isolated transformation sandbox limits. These are hard caps
   // for the in-process Worker Thread execution environment. They are not a
   // security boundary against hostile code by themselves.
