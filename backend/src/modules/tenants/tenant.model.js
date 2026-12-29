@@ -59,8 +59,8 @@ const tenantSchema = new Schema(
       },
       default: 'active',
     },
-    // Tenant-scoped configured limits. Week 4 Task 1 displays these limits and
-    // current usage; enforcement is not part of this task.
+    // Tenant-scoped configured limits. The admin dashboard displays these
+    // limits and current usage; enforcement is not implemented.
     quota: {
       type: tenantQuotaSchema,
       default: () => ({ ...DEFAULT_TENANT_QUOTA }),
