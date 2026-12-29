@@ -24,7 +24,7 @@ const METRIC_SOURCES = Object.freeze({
   nodeLatency: 'NodeExecution.completedAt minus startedAt for finished nodes created in the selected range.',
   retryWait: 'Actual wait between consecutive attempts in persisted RetryTask attemptHistory entries.',
   scheduledRetryDelay: 'Scheduled wait from RetryTask.lastAttemptAt to nextAttemptAt for retry records created in the selected range.',
-  quotas: 'Tenant.quota configured limits and current usage. Quotas are displayed, not enforced, in Week 4 Task 1.',
+  quotas: 'Tenant.quota configured limits and current usage. Quotas are displayed, not enforced.',
   workerUtilization:
     'Not available. The single-process API has no separate worker pool, so the dashboard reports execution-processing latency instead.',
   timeZone: 'All date filters and buckets use UTC.',
