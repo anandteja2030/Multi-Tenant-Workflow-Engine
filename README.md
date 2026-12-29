@@ -892,7 +892,8 @@ See [load-tests/README.md](load-tests/README.md) and
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs on pushes and pull
 requests to `main`: `npm ci`, `npm test`, and `npm run check` on Node.js 22
-with free `ubuntu-latest` runners.
+with free `ubuntu-latest` runners. It also fails when `docs/openapi.json` does
+not match the backend and checks that the Docker image builds.
 
 ### Available commands (repository root)
 
