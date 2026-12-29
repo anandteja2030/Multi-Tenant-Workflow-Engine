@@ -66,6 +66,7 @@ contains only `REPLACE_ME` placeholders and is excluded from
 | `RETRY_CLAIM_TTL_MS` | `60000` | 1000–600000 | Durable retry claim/lease expiry. Must exceed normal attempt time; expired claims become `UNCERTAIN` and DLQ without repeating the external call. |
 | `RETRY_SCHEDULER_POLL_INTERVAL_MS` | `1000` | 100–60000 | Worker poll interval. |
 | `RETRY_SCHEDULER_BATCH_SIZE` | `20` | 1–100 | Max due retries per tenant per poll. |
+| `SCHEDULE_SCHEDULER_POLL_INTERVAL_MS` | `5000` | 100–60000 | Poll interval for published schedule triggers. Runs in the `all` and `api` roles. |
 | `WORKER_CONCURRENCY` | `1` | 1–20 | Parallel tenants per worker process. |
 
 ## Workflow graph limits
@@ -123,6 +124,7 @@ In-memory per API process; no Redis.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `VITE_API_BASE_URL` | unset (same-origin `/api/v1`) | Build-time public API base URL. If unset, the client uses relative `/api/v1` and derives the WebSocket URL from the same origin. Local development example in `frontend/.env.example`: `http://localhost:5000/api/v1`. Only `VITE_` values reach the browser. Never put secrets in frontend environment files. The Docker image builds the default same-origin frontend; override at build time only if you change the API origin. |
+| `VITE_WS_URL` | unset (derived from `VITE_API_BASE_URL`) | Build-time public WebSocket URL for live execution traces. Leave unset for the same-origin default. Split deployment example: `wss://<service>.onrender.com/api/v1/ws/executions`. Never put secrets in frontend environment files. |
 
 The production Express instance serves the frontend and API from the same origin,
 so the default relative/same-origin request path works without a CORS
